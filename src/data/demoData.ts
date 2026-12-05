@@ -1027,6 +1027,7 @@ export function createDemoRoom(): RoomData {
     activity: 'Ăn uống',
     activities: ['Ăn uống', 'Cà phê', 'Vui chơi'],
     enableTimeStep: true,
+    enableTripPlanner: true,
     features: { ...DEFAULT_ROOM_FEATURES },
     days,
     places: DEMO_PLACES_Q3,
@@ -1171,9 +1172,49 @@ export function normalizeRoomData(raw: RoomData): RoomData {
     activity: activities[0],
     activities,
     enableTimeStep: features.time,
+    enableTripPlanner: Boolean(raw.enableTripPlanner),
     features,
     places: normalizedPlaces,
+    tripPlanner: raw.tripPlanner ?? null,
   };
+}
+
+/**
+ * Searches built-in venue catalogs for adding extra places inside Trip Planner.
+ */
+export function searchExtraPlacesForPlanner(
+  query: string,
+  area: string,
+  excludeNames: string[] = []
+): PlaceOption[] {
+  const q = query.trim().toLowerCase();
+  const excluded = new Set(excludeNames.map((n) => n.trim().toLowerCase()));
+  const pool = [
+    ...buildPlacesForCustomRoom(area || 'TP.HCM', [
+      'Ăn uống',
+      'Cà phê',
+      'Vui chơi',
+      'Dã ngoại/khác',
+    ]),
+    ...DEMO_PLACES_Q3,
+  ];
+
+  const seen = new Set<string>();
+  const unique: PlaceOption[] = [];
+  for (const item of pool) {
+    const key = item.name.trim().toLowerCase();
+    if (seen.has(key) || excluded.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+
+  if (!q) return unique.slice(0, 6);
+  return unique
+    .filter((item) => {
+      const hay = `${item.name} ${item.category} ${item.area} ${item.tags.join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .slice(0, 6);
 }
 
 export function generateRoomCode(existingCodes: string[]): string {

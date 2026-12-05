@@ -48,6 +48,9 @@ export function getEnabledSteps(room: RoomData): RoomStepId[] {
   if (room.features.budget) steps.push('budget');
   if (room.features.places) steps.push('places');
   steps.push('results');
+  if (room.enableTripPlanner && (room.confirmedPlan || room.tripPlanner)) {
+    steps.push('planner');
+  }
   return steps;
 }
 
@@ -61,6 +64,8 @@ export function getStepLabel(step: RoomStepId): string {
       return 'Bình chọn địa điểm';
     case 'results':
       return 'Bảng kết quả';
+    case 'planner':
+      return 'Lập lịch trình';
   }
 }
 
@@ -69,7 +74,7 @@ export function makeSlotKey(dateIso: string, periodId: TimePeriodId): string {
 }
 
 export function buildRoomDays(startDateIso: string, numDays: number): RoomDay[] {
-  const safeCount = Math.max(2, Math.min(7, numDays));
+  const safeCount = Math.max(1, Math.min(14, numDays));
   const [y, m, d] = startDateIso.split('-').map(Number);
   const base = new Date(y, (m || 1) - 1, d || 1);
   const shortWeekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];

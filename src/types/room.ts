@@ -77,6 +77,114 @@ export interface ConfirmedPlan {
   confirmedBy: string;
 }
 
+/* ==================== TRIP PLANNER TYPES ==================== */
+
+export type PlannerTabId = 'itinerary' | 'packing' | 'expenses' | 'tasks';
+export type DaySessionId = 'sang' | 'trua' | 'chieu' | 'toi';
+export type PackingCategoryId = 'personal' | 'devices' | 'shared' | 'specialized';
+export type ExpenseCategoryId =
+  | 'transport'
+  | 'lodging'
+  | 'food'
+  | 'tickets'
+  | 'shopping'
+  | 'other';
+
+export interface PlannerPlaceEntry {
+  id: string;
+  source: 'voted' | 'manual';
+  sourcePlaceId?: string;
+  name: string;
+  category: ActivityType;
+  address: string;
+  priceMin: number;
+  priceMax: number;
+  likesCount: number;
+  googleMapsUrl: string;
+  imageUrl: string;
+  /** Host explicitly marks whether this place enters the trip (likes only rank priority) */
+  selectedForTrip: boolean;
+}
+
+export interface ItineraryItem {
+  id: string;
+  dayIndex: number; // 0-based (Ngày 1 = 0)
+  session: DaySessionId;
+  order: number;
+  title: string;
+  placeEntryId?: string;
+  isCustomActivity: boolean;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  durationMin: number;
+  address: string;
+  note: string;
+  assigneeName: string;
+  googleMapsUrl: string;
+}
+
+export interface PackingItem {
+  id: string;
+  name: string;
+  category: PackingCategoryId;
+  quantity: number;
+  checked: boolean;
+  assigneeName: string;
+  isSuggested?: boolean;
+}
+
+export interface TripExpenseItem {
+  id: string;
+  title: string;
+  category: ExpenseCategoryId;
+  estimatedVnd: number;
+  actualVnd: number;
+  paidBy: string;
+  note: string;
+}
+
+export interface TripTaskItem {
+  id: string;
+  title: string;
+  assigneeName: string;
+  dueDate: string;
+  completed: boolean;
+  note: string;
+}
+
+export interface PlannerProposal {
+  id: string;
+  authorMemberId: string;
+  authorNickname: string;
+  targetSection: PlannerTabId;
+  summary: string;
+  details: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: string;
+  resolvedBy?: string;
+}
+
+export interface TripPlannerData {
+  initializedAt: string;
+  tripTitle: string;
+  area: string;
+  departureDateIso: string; // YYYY-MM-DD
+  numDays: number;
+  /** Inherited shared group ceiling per person (NEVER individual private budgets) */
+  inheritedPerPersonBudgetVnd: number | null;
+  inheritedBudgetLabel: string | null;
+  isFinalized: boolean;
+  finalizedAt?: string;
+  finalizedBy?: string;
+  placePool: PlannerPlaceEntry[];
+  itinerary: ItineraryItem[];
+  packingList: PackingItem[];
+  expenses: TripExpenseItem[];
+  tasks: TripTaskItem[];
+  proposals: PlannerProposal[];
+  updatedAt: string;
+}
+
 export interface RoomData {
   code: string;
   ownerId?: string;
@@ -88,6 +196,8 @@ export interface RoomData {
   activities: ActivityType[];
   /** Synced with features.time for backwards compatibility */
   enableTimeStep: boolean;
+  /** Optional multi-day Trip Planner mode configured at room creation */
+  enableTripPlanner?: boolean;
   /** Toggled room modules; at least one must remain enabled */
   features: RoomFeatures;
   days: RoomDay[];
@@ -97,6 +207,8 @@ export interface RoomData {
   isDemo: boolean;
   status: 'active' | 'expired';
   confirmedPlan: ConfirmedPlan | null;
+  /** Initialized once host confirms the hangout plan when enableTripPlanner is true */
+  tripPlanner?: TripPlannerData | null;
   createdAt: string;
 }
 
@@ -129,6 +241,7 @@ export interface UserTrip {
   confirmedSlotLabel: string;
   confirmedPlaceName: string;
   confirmedBudgetSummary: string;
+  hasTripPlanner?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -147,7 +260,7 @@ export interface UserFavorite {
   createdAtMs: number;
 }
 
-export type RoomStepId = 'time' | 'budget' | 'places' | 'results';
+export type RoomStepId = 'time' | 'budget' | 'places' | 'results' | 'planner';
 export type ProfileTabId = 'trips' | 'favorites' | 'settings';
 
 export type AppView =
@@ -155,5 +268,5 @@ export type AppView =
   | { kind: 'solo' }
   | { kind: 'create' }
   | { kind: 'join'; prefillCode?: string; errorReason?: string }
-  | { kind: 'room'; roomCode: string; step: RoomStepId }
+  | { kind: 'room'; roomCode: string; step: RoomStepId; plannerTab?: PlannerTabId }
   | { kind: 'profile'; tab?: ProfileTabId };

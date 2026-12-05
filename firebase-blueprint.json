@@ -107,6 +107,9 @@
           "type": "string",
           "maxLength": 80
         },
+        "hasTripPlanner": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -189,7 +192,7 @@
     },
     "SharedRoom": {
       "title": "SharedRoom",
-      "description": "A collaborative Chot Keo room document persisted in Firestore for cross-session sync.",
+      "description": "A collaborative Chot Keo room document persisted in Firestore for cross-session sync, optionally including multi-day Trip Planner state.",
       "type": "object",
       "properties": {
         "code": {
@@ -224,6 +227,9 @@
         "enableTimeStep": {
           "type": "boolean"
         },
+        "enableTripPlanner": {
+          "type": "boolean"
+        },
         "features": {
           "type": "object"
         },
@@ -247,6 +253,9 @@
           "enum": ["active", "expired"]
         },
         "confirmedPlan": {
+          "type": "object"
+        },
+        "tripPlanner": {
           "type": "object"
         },
         "createdAtIso": {

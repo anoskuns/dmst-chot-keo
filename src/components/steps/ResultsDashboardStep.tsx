@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -8,11 +9,13 @@ import {
   ExternalLink,
   Heart,
   Lock,
+  Map as MapIcon,
   MapPin,
   ShieldCheck,
   Unlock,
   Users,
 } from 'lucide-react';
+import { BRAND_ASSETS } from '../../constants/brandAssets';
 import { ConfirmedPlan, MemberRecord, RoomData, RoomStepId } from '../../types/room';
 import {
   buildInviteLink,
@@ -36,6 +39,7 @@ interface ResultsDashboardStepProps {
   onConfirmPlan: (plan: ConfirmedPlan) => void;
   onClearConfirmedPlan: () => void;
   onSwitchToHost?: () => void;
+  onStartTripPlanner?: () => void;
 }
 
 export function ResultsDashboardStep({
@@ -47,6 +51,7 @@ export function ResultsDashboardStep({
   onConfirmPlan,
   onClearConfirmedPlan,
   onSwitchToHost,
+  onStartTripPlanner,
 }: ResultsDashboardStepProps) {
   const { time: showTime, budget: showBudget, places: showPlaces } = room.features;
   const activeFeatureCount = Number(showTime) + Number(showBudget) + Number(showPlaces);
@@ -90,18 +95,19 @@ export function ResultsDashboardStep({
       : defaultPlaceId;
 
   const hostMember = room.members.find((m) => m.isHost);
+  const isFullTeamDone = totalMembers >= 2 && completedMembers === totalMembers;
 
-  // Build pending checklist strictly for enabled features
+  // Pending checklist strictly for enabled features
   const pendingActions: Array<{ label: string; step: RoomStepId }> = [];
   if (showTime) {
     if (currentMember.availableSlots.length === 0) {
       pendingActions.push({
-        label: 'Bạn chưa chọn khung giờ rảnh ở bước Thời gian.',
+        label: 'Bạn chưa chọn khung giờ rảnh.',
         step: 'time',
       });
     } else if (timeSummary.status === 'waiting') {
       pendingActions.push({
-        label: timeSummary.waitingReason || 'Cần thêm phản hồi ở bước Chọn thời gian.',
+        label: timeSummary.waitingReason || 'Cần thêm phản hồi ở bước Thời gian.',
         step: 'time',
       });
     }
@@ -110,7 +116,7 @@ export function ResultsDashboardStep({
   if (showBudget) {
     if (currentMember.privateBudgetVnd === null) {
       pendingActions.push({
-        label: 'Bạn chưa nhập ngân sách tối đa riêng tư.',
+        label: 'Bạn chưa nhập ngân sách riêng tư.',
         step: 'budget',
       });
     } else if (budgetSummary.submittedCount < budgetSummary.totalMembers) {
@@ -205,32 +211,55 @@ export function ResultsDashboardStep({
   return (
     <section className="space-y-6">
       {/* Header */}
-      <div className="space-y-1">
-        <p className="text-xs font-semibold text-orange-600">
-          Bước {stepNumber} · Bảng tổng hợp kết quả · {completedMembers}/{totalMembers} đã hoàn
-          thành
-          {room.isDemo ? ' · Dữ liệu minh họa' : ''}
-        </p>
-        <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-          {room.title}
-        </h2>
-        <p className="text-sm text-slate-600">
-          {room.area} · {formatRoomActivities(room)}
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1">
+          <p className="text-xs font-semibold text-slate-500">
+            <span className="text-orange-600">Bước {stepNumber}</span> · Tổng hợp kết quả ·{' '}
+            <span className="font-mono tabular-nums">
+              {completedMembers}/{totalMembers}
+            </span>{' '}
+            hoàn thành
+            {room.isDemo ? ' · Demo' : ''}
+          </p>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">
+            {room.title}
+          </h2>
+          <p className="text-sm text-slate-600">
+            {room.area} · {formatRoomActivities(room)}
+          </p>
+        </div>
+
+        {isFullTeamDone && (
+          <img
+            src={BRAND_ASSETS.badgeFullTeam}
+            alt="Full team đã bình chọn"
+            referrerPolicy="no-referrer"
+            className="h-12 w-auto object-contain shrink-0 self-start sm:self-end"
+          />
+        )}
       </div>
 
-      {/* Confirmed Banner */}
+      {/* Confirmed Plan Banner */}
       {room.confirmedPlan && (
-        <div className="rounded-3xl bg-emerald-900 text-white p-5 sm:p-6 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-6 h-6 text-emerald-300 shrink-0" />
-              <div>
+        <div className="rounded-2xl bg-emerald-900 text-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <img
+                src={BRAND_ASSETS.badgeChotLich}
+                alt="Chốt lịch thành công"
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 object-contain shrink-0 hidden sm:block"
+              />
+              <div className="space-y-1 min-w-0">
                 <p className="text-xs font-semibold text-emerald-200">
-                  Đã xác nhận chốt kèo bởi {room.confirmedPlan.confirmedBy} lúc{' '}
-                  {room.confirmedPlan.confirmedAt}
+                  Đã chốt bởi {room.confirmedPlan.confirmedBy} lúc {room.confirmedPlan.confirmedAt}
                 </p>
-                <h3 className="text-xl sm:text-2xl font-extrabold">{confirmedHeadline}</h3>
+                <h3 className="text-xl sm:text-2xl font-extrabold font-display leading-snug">
+                  {confirmedHeadline}
+                </h3>
+                {confirmedDetailParts.length > 0 && (
+                  <p className="text-sm text-emerald-100">{confirmedDetailParts.join(' · ')}</p>
+                )}
               </div>
             </div>
 
@@ -238,40 +267,55 @@ export function ResultsDashboardStep({
               <button
                 type="button"
                 onClick={onClearConfirmedPlan}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors whitespace-nowrap self-start sm:self-auto"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
               >
-                Mở lại để điều chỉnh
+                Điều chỉnh lại
               </button>
             )}
           </div>
 
-          {confirmedDetailParts.length > 0 && (
-            <p className="text-sm text-emerald-100">{confirmedDetailParts.join(' · ')}</p>
+          {room.enableTripPlanner && onStartTripPlanner && (
+            <div className="pt-4 border-t border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs sm:text-sm text-emerald-100">
+                {room.tripPlanner
+                  ? 'Tiếp tục sắp xếp lịch trình từng ngày, hành trang và chi phí trong Trip Planner.'
+                  : 'Chuyển sang Trip Planner để xếp lịch trình nhiều ngày và chuẩn bị hành trang.'}
+              </p>
+              <button
+                type="button"
+                onClick={onStartTripPlanner}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-sm font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              >
+                <MapIcon className="w-4 h-4 shrink-0" />
+                <span>{room.tripPlanner ? 'Mở Trip Planner' : 'Bắt đầu lập lịch trình'}</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
           )}
         </div>
       )}
 
-      {/* Next Steps Callout when data is still incomplete */}
+      {/* Pending Notice (Compact) */}
       {pendingActions.length > 0 && !room.confirmedPlan && (
-        <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-4 sm:p-5 space-y-2.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+        <div className="rounded-2xl bg-amber-50 border border-amber-200 px-5 py-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
             <span>Còn thiếu phản hồi</span>
           </div>
-          <ul className="space-y-2">
+          <ul className="space-y-1.5">
             {pendingActions.map((item, idx) => (
               <li
                 key={idx}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm text-amber-900"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-amber-900"
               >
                 <span>{item.label}</span>
                 {!room.isLocked && (
                   <button
                     type="button"
                     onClick={() => onJumpToStep(item.step)}
-                    className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 text-xs font-semibold hover:bg-amber-100 transition-colors whitespace-nowrap self-start sm:self-auto"
+                    className="text-xs font-semibold text-amber-950 underline underline-offset-4 hover:text-orange-700 self-start sm:self-auto whitespace-nowrap"
                   >
-                    Đi tới bước này
+                    Hoàn thành ngay →
                   </button>
                 )}
               </li>
@@ -280,215 +324,209 @@ export function ResultsDashboardStep({
         </div>
       )}
 
-      {/* Adaptive Summary Cards (Strictly hides disabled modules) */}
-      <div className={`grid ${summaryGridClass} gap-4`}>
-        {/* Card 1: Recommended Time */}
-        {showTime && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-5 flex flex-col justify-between gap-3">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500">
-                <span className="inline-flex items-center gap-1.5">
-                  <CalendarDays className="w-4 h-4 text-orange-600" />
-                  Thời gian đề xuất
-                </span>
-                <span className="font-mono tabular-nums">
-                  {timeSummary.submittedCount}/{timeSummary.totalMembers}
-                </span>
+      {/* Unified Key Metrics Bar (Single surface separated by hairlines — no cluttered card wall) */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className={`grid ${summaryGridClass} divide-y md:divide-y-0 md:divide-x divide-slate-100`}>
+          {/* Metric 1: Time */}
+          {showTime && (
+            <div className="p-5 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <CalendarDays className="w-4 h-4 text-orange-600" />
+                    Thời gian đề xuất
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {timeSummary.submittedCount}/{timeSummary.totalMembers}
+                  </span>
+                </div>
+
+                {timeSummary.status === 'waiting' && (
+                  <p className="text-sm font-bold text-amber-800">Đang chờ thêm phản hồi</p>
+                )}
+
+                {timeSummary.status === 'winner' && timeSummary.topSlots[0] && (
+                  <div>
+                    <p className="text-lg font-extrabold text-slate-900">
+                      {timeSummary.topSlots[0].label}
+                    </p>
+                    <p className="text-xs text-emerald-700 font-semibold tabular-nums mt-0.5">
+                      {timeSummary.topSlots[0].count}/{timeSummary.totalMembers} người rảnh (
+                      {timeSummary.topSlots[0].voters.join(', ')})
+                    </p>
+                  </div>
+                )}
+
+                {timeSummary.status === 'tie' && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-amber-800">
+                      Đồng hạng ({timeSummary.maxCount}/{timeSummary.totalMembers} người rảnh)
+                    </p>
+                    <ul className="space-y-0.5 text-xs text-slate-800 font-semibold">
+                      {timeSummary.topSlots.map((slot) => (
+                        <li key={slot.slotKey}>· {slot.label}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
-              {timeSummary.status === 'waiting' && (
-                <div className="space-y-1">
-                  <p className="text-base font-bold text-amber-800">Đang chờ thêm phản hồi</p>
-                  <p className="text-xs text-slate-600">{timeSummary.waitingReason}</p>
-                </div>
-              )}
-
-              {timeSummary.status === 'winner' && timeSummary.topSlots[0] && (
-                <div className="space-y-1">
-                  <p className="text-lg font-extrabold text-slate-900">
-                    {timeSummary.topSlots[0].label}
-                  </p>
-                  <p className="text-xs text-emerald-700 font-semibold tabular-nums">
-                    {timeSummary.topSlots[0].count}/{timeSummary.totalMembers} người rảnh (
-                    {timeSummary.topSlots[0].voters.join(', ')})
-                  </p>
-                </div>
-              )}
-
-              {timeSummary.status === 'tie' && (
-                <div className="space-y-1.5">
-                  <p className="text-sm font-bold text-amber-800">
-                    Đồng hạng ({timeSummary.maxCount}/{timeSummary.totalMembers} người rảnh)
-                  </p>
-                  <ul className="space-y-1 text-xs text-slate-700">
-                    {timeSummary.topSlots.map((slot) => (
-                      <li key={slot.slotKey} className="font-semibold text-slate-900">
-                        · {slot.label}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+              {!room.isLocked && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToStep('time')}
+                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
+                >
+                  Sửa giờ rảnh →
+                </button>
               )}
             </div>
+          )}
 
-            {!room.isLocked && (
-              <button
-                type="button"
-                onClick={() => onJumpToStep('time')}
-                className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left"
-              >
-                Chỉnh sửa giờ rảnh của bạn →
-              </button>
-            )}
-          </div>
-        )}
+          {/* Metric 2: Shared Private Budget (NEVER exposes individual budgets) */}
+          {showBudget && (
+            <div className="p-5 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                    Ngân sách chung
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
+                  </span>
+                </div>
 
-        {/* Card 2: Shared Private Budget (NEVER shows individual member budgets) */}
-        {showBudget && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-5 flex flex-col justify-between gap-3">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500">
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                  Ngân sách chung
-                </span>
-                <span className="font-mono tabular-nums">
-                  {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
-                </span>
+                <p className="text-2xl font-mono font-extrabold text-slate-900 tabular-nums">
+                  {budgetSummary.submittedCount > 0 ? budgetSummary.displayText : 'Chưa có dữ liệu'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {budgetSummary.submittedCount > 0 ? 'mỗi người · ' : ''}
+                  Tổng hợp từ{' '}
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                    {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
+                  </span>{' '}
+                  phản hồi
+                </p>
               </div>
 
-              <p className="text-2xl font-mono font-extrabold text-slate-900 tabular-nums">
-                {budgetSummary.submittedCount > 0 ? budgetSummary.displayText : 'Chưa có dữ liệu'}
-              </p>
-              <p className="text-xs text-slate-600">
-                {budgetSummary.submittedCount > 0 ? 'mỗi người · ' : ''}
-                Dựa trên{' '}
-                <strong className="font-mono text-slate-900 tabular-nums">
-                  {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
-                </strong>{' '}
-                phản hồi
-              </p>
+              {!room.isLocked && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToStep('budget')}
+                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
+                >
+                  Cập nhật ngân sách →
+                </button>
+              )}
             </div>
+          )}
 
-            {!room.isLocked && (
-              <button
-                type="button"
-                onClick={() => onJumpToStep('budget')}
-                className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left"
-              >
-                Cập nhật ngân sách của bạn →
-              </button>
-            )}
-          </div>
-        )}
+          {/* Metric 3: Leading Venue */}
+          {showPlaces && (
+            <div className="p-5 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <MapPin className="w-4 h-4 text-sky-700" />
+                    Địa điểm dẫn đầu
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {placeSummary.votedMemberCount}/{placeSummary.totalMembers}
+                  </span>
+                </div>
 
-        {/* Card 3: Leading Venue */}
-        {showPlaces && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-5 flex flex-col justify-between gap-3">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500">
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="w-4 h-4 text-sky-700" />
-                  Địa điểm dẫn đầu
-                </span>
-                <span className="font-mono tabular-nums">
-                  {placeSummary.votedMemberCount}/{placeSummary.totalMembers} đã chọn
-                </span>
+                {placeSummary.status === 'waiting' && (
+                  <p className="text-sm font-bold text-amber-800">Chưa có lượt thích</p>
+                )}
+
+                {placeSummary.status === 'winner' && placeSummary.leaders[0] && (
+                  <div>
+                    <p className="text-lg font-extrabold text-slate-900 leading-snug">
+                      {placeSummary.leaders[0].place.name}
+                    </p>
+                    <p className="text-xs font-semibold text-emerald-700 tabular-nums mt-0.5">
+                      {placeSummary.leaders[0].likes} lượt thích ·{' '}
+                      {formatPriceRange(
+                        placeSummary.leaders[0].place.priceMin,
+                        placeSummary.leaders[0].place.priceMax
+                      )}
+                    </p>
+                  </div>
+                )}
+
+                {placeSummary.status === 'tie' && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-amber-800">
+                      Đồng hạng #1 ({placeSummary.topLikes} lượt thích)
+                    </p>
+                    <ul className="space-y-0.5 text-xs text-slate-800 font-semibold">
+                      {placeSummary.leaders.map((item) => (
+                        <li key={item.place.id}>· {item.place.name}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
-              {placeSummary.status === 'waiting' && (
-                <div className="space-y-1">
-                  <p className="text-base font-bold text-amber-800">Chưa có lượt thích nào</p>
-                  <p className="text-xs text-slate-600">
-                    Các thành viên chưa chọn thích địa điểm nào.
-                  </p>
-                </div>
-              )}
-
-              {placeSummary.status === 'winner' && placeSummary.leaders[0] && (
-                <div className="space-y-1">
-                  <p className="text-lg font-extrabold text-slate-900 leading-snug">
-                    {placeSummary.leaders[0].place.name}
-                  </p>
-                  <p className="text-xs font-semibold text-emerald-700 tabular-nums">
-                    {placeSummary.leaders[0].likes} lượt thích ·{' '}
-                    {formatPriceRange(
-                      placeSummary.leaders[0].place.priceMin,
-                      placeSummary.leaders[0].place.priceMax
-                    )}
-                  </p>
-                </div>
-              )}
-
-              {placeSummary.status === 'tie' && (
-                <div className="space-y-1.5">
-                  <p className="text-sm font-bold text-amber-800">
-                    Đồng hạng #1 ({placeSummary.topLikes} lượt thích)
-                  </p>
-                  <ul className="space-y-1 text-xs text-slate-700">
-                    {placeSummary.leaders.map((item) => (
-                      <li key={item.place.id} className="font-semibold text-slate-900">
-                        · {item.place.name}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+              {!room.isLocked && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToStep('places')}
+                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
+                >
+                  Đổi bình chọn →
+                </button>
               )}
             </div>
-
-            {!room.isLocked && (
-              <button
-                type="button"
-                onClick={() => onJumpToStep('places')}
-                className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left"
-              >
-                Xem / đổi bình chọn địa điểm →
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Main Dashboard Content: 2-Column with Places Leaderboard OR Balanced 2-Column when Places is off */}
+      {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT 7 COLS: Places Leaderboard */}
         {showPlaces && (
-          <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-lg font-bold text-slate-900">Xếp hạng địa điểm</h3>
-              <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold text-slate-900 font-display">
+                Xếp hạng địa điểm
+              </h3>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
                 {room.places.length} địa điểm
               </span>
             </div>
 
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 px-5">
               {placeSummary.ranked.map((item) => (
-                <div
-                  key={item.place.id}
-                  className="py-4 first:pt-1 last:pb-1 flex items-start gap-3.5 sm:gap-4"
-                >
-                  <div className="w-20 h-16 sm:w-24 sm:h-[72px] rounded-2xl overflow-hidden bg-slate-100 shrink-0">
+                <div key={item.place.id} className="py-4 flex items-start gap-3.5">
+                  <div className="w-20 h-16 rounded-xl overflow-hidden bg-slate-100 shrink-0">
                     <PlaceImage place={item.place} className="w-full h-full" />
                   </div>
 
                   <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <div className="flex items-baseline gap-2 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
                             item.rank === 1 && item.likes > 0
                               ? 'text-orange-600'
-                              : 'text-slate-500'
+                              : 'text-slate-400'
                           }`}
                         >
-                          {item.likes === 0
-                            ? 'Chưa có thích'
-                            : item.isTiedRank
-                              ? `Đồng hạng #${item.rank}`
-                              : `#${item.rank}`}
+                          {item.likes === 0 ? '—' : `#${item.rank}`}
                         </span>
                         <h4 className="text-sm sm:text-base font-bold text-slate-900 truncate">
                           {item.place.name}
                         </h4>
+                        {item.rank === 1 && item.likes > 0 && !item.isTiedRank && (
+                          <img
+                            src={BRAND_ASSETS.badgeKeoThom}
+                            alt="Kèo thơm"
+                            referrerPolicy="no-referrer"
+                            className="h-6 w-auto object-contain shrink-0"
+                          />
+                        )}
                       </div>
 
                       <span className="inline-flex items-center gap-1 text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
@@ -501,27 +539,26 @@ export function ResultsDashboardStep({
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-slate-500">
                       {item.place.category} · {item.place.area} ·{' '}
-                      <span className="font-mono font-medium text-slate-800 tabular-nums">
+                      <span className="font-mono text-slate-700 tabular-nums">
                         {formatPriceRange(item.place.priceMin, item.place.priceMax)}
                       </span>
                     </p>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      <span className="text-slate-500 tabular-nums">
+                      <span className="text-slate-400 tabular-nums">
                         {item.likes} thích · {item.skips} bỏ qua
-                        {item.unvoted > 0 ? ` · ${item.unvoted} chưa chọn` : ''}
                       </span>
 
                       {showBudget && item.budgetFit === 'fit' && (
-                        <span className="font-semibold text-emerald-700">Phù hợp ngân sách chung</span>
+                        <span className="font-semibold text-emerald-700">Hợp ngân sách</span>
                       )}
                       {showBudget && item.budgetFit === 'stretch' && (
-                        <span className="font-semibold text-amber-700">Sát ngưỡng chung</span>
+                        <span className="font-semibold text-amber-700">Sát ngưỡng</span>
                       )}
                       {showBudget && item.budgetFit === 'over' && (
-                        <span className="font-semibold text-rose-700">Cao hơn ngưỡng chung</span>
+                        <span className="font-semibold text-rose-700">Cao hơn ngưỡng</span>
                       )}
 
                       <a
@@ -530,7 +567,7 @@ export function ResultsDashboardStep({
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-semibold text-orange-600 hover:text-orange-700"
                       >
-                        <span>Google Maps</span>
+                        <span>Maps</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
@@ -541,7 +578,7 @@ export function ResultsDashboardStep({
           </div>
         )}
 
-        {/* Share Summary + Member Progress + Host Controls */}
+        {/* RIGHT 5 COLS: Host Decision + Share + Members */}
         <div
           className={
             showPlaces
@@ -549,181 +586,45 @@ export function ResultsDashboardStep({
               : 'lg:col-span-12 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
           }
         >
-          {/* Copyable Summary Box */}
+          {/* Host Controls + Share Summary in a unified clean panel */}
           <div
-            className={`bg-white rounded-3xl border border-slate-200 p-5 space-y-4 ${
+            className={`bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 ${
               showPlaces ? '' : 'lg:col-span-6'
             }`}
           >
-            <h3 className="text-base font-bold text-slate-900">Tóm tắt chia sẻ</h3>
-
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-xs sm:text-sm text-slate-800 leading-relaxed select-all">
-              {shareText}
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={handleCopySummary}
-                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all whitespace-nowrap"
-              >
-                {copyFeedback?.target === 'summary' && copyFeedback.ok ? (
-                  <Check className="w-4 h-4" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-                <span>Sao chép tóm tắt</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCopyLink}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
-              >
-                {copyFeedback?.target === 'link' && copyFeedback.ok ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-                <span>Link mời</span>
-              </button>
-            </div>
-
-            {copyFeedback && (
-              <p
-                role="status"
-                className={`text-xs font-medium ${
-                  copyFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
-                }`}
-              >
-                {copyFeedback.message}
-              </p>
-            )}
-          </div>
-
-          <div className={showPlaces ? 'space-y-5' : 'lg:col-span-6 space-y-5'}>
-            {/* Member Progress List (STRICTLY NO BUDGET NUMBERS SHOWN!) */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-slate-900 inline-flex items-center gap-2">
-                  <Users className="w-4 h-4 text-slate-500" />
-                  Tiến độ thành viên
-                </h3>
-                <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
-                  {completedMembers}/{totalMembers} xong hết
-                </span>
-              </div>
-
-              <div className="divide-y divide-slate-100">
-                {room.members.map((member) => {
-                  const timeDone = member.availableSlots.length > 0;
-                  const budgetDone =
-                    member.privateBudgetVnd !== null && member.privateBudgetVnd > 0;
-                  const votedPlaces = Object.keys(member.placeVotes).length;
-
-                  const inlineStatuses: Array<{ key: string; label: string; done: boolean }> = [];
-                  if (showTime) {
-                    inlineStatuses.push({
-                      key: 'time',
-                      label: `Giờ ${timeDone ? '✓' : '—'}`,
-                      done: timeDone,
-                    });
-                  }
-                  if (showBudget) {
-                    inlineStatuses.push({
-                      key: 'budget',
-                      label: `Ngân sách ${budgetDone ? '✓' : '—'}`,
-                      done: budgetDone,
-                    });
-                  }
-
-                  return (
-                    <div
-                      key={member.id}
-                      className="py-2.5 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {member.nickname}
-                          {member.id === currentMember.id ? ' (Bạn)' : ''}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {member.isHost ? 'Người tạo phòng' : 'Thành viên'}
-                          {member.isDemoSample ? ' · Mẫu' : ''}
-                        </p>
-                      </div>
-
-                      <div className="text-right text-[11px] text-slate-600 space-y-0.5 shrink-0 tabular-nums">
-                        {inlineStatuses.length > 0 && (
-                          <p>
-                            {inlineStatuses.map((st, idx) => (
-                              <span key={st.key}>
-                                {idx > 0 ? ' · ' : ''}
-                                <span
-                                  className={
-                                    st.done ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                                  }
-                                >
-                                  {st.label}
-                                </span>
-                              </span>
-                            ))}
-                          </p>
-                        )}
-                        {showPlaces && (
-                          <p
-                            className={
-                              votedPlaces >= room.places.length
-                                ? 'text-emerald-700 font-medium'
-                                : 'text-slate-500'
-                            }
-                          >
-                            Địa điểm {votedPlaces}/{room.places.length}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Host Controls: Lock & Confirm Plan */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900">
-                  Khóa bình chọn & chốt kèo
+            {/* Host Decision */}
+            <div className="p-5 space-y-4">
+              <div className="space-y-0.5">
+                <h3 className="text-base font-extrabold text-slate-900 font-display">
+                  Xác nhận chốt kèo
                 </h3>
                 {!currentMember.isHost && (
-                  <p className="text-xs text-slate-500">Chỉ người tạo phòng mới thao tác được.</p>
+                  <p className="text-xs text-slate-500">Chỉ chủ phòng mới khóa & chốt kèo.</p>
                 )}
               </div>
 
               {currentMember.isHost ? (
-                <div className="space-y-4">
-                  {/* Explicit pickers strictly for enabled modules */}
+                <div className="space-y-3.5">
                   {!room.confirmedPlan &&
                     ((showTime && timeSummary.topSlots.length > 0) || showPlaces) && (
-                      <div className="space-y-3 rounded-2xl bg-slate-50 border border-slate-200 p-4">
+                      <div className="space-y-3">
                         {showTime && timeSummary.topSlots.length > 0 && (
-                          <div className="space-y-1.5">
+                          <div className="space-y-1">
                             <label
                               htmlFor="confirm-slot-select"
                               className="block text-xs font-semibold text-slate-700"
                             >
-                              {timeSummary.status === 'tie'
-                                ? 'Chọn 1 khung giờ trong các khung đồng hạng:'
-                                : 'Khung giờ xác nhận:'}
+                              Khung giờ chốt
                             </label>
                             <select
                               id="confirm-slot-select"
                               value={effectiveSlotKey || ''}
                               onChange={(e) => setSelectedConfirmSlot(e.target.value)}
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900"
                             >
                               {timeSummary.topSlots.map((slot) => (
                                 <option key={slot.slotKey} value={slot.slotKey}>
-                                  {slot.label} ({slot.count}/{timeSummary.totalMembers} người rảnh)
+                                  {slot.label} ({slot.count}/{timeSummary.totalMembers} rảnh)
                                 </option>
                               ))}
                             </select>
@@ -731,24 +632,22 @@ export function ResultsDashboardStep({
                         )}
 
                         {showPlaces && (
-                          <div className="space-y-1.5">
+                          <div className="space-y-1">
                             <label
                               htmlFor="confirm-place-select"
                               className="block text-xs font-semibold text-slate-700"
                             >
-                              {placeSummary.status === 'tie'
-                                ? 'Chọn 1 địa điểm trong các quán đồng hạng:'
-                                : 'Địa điểm xác nhận:'}
+                              Địa điểm chốt
                             </label>
                             <select
                               id="confirm-place-select"
                               value={effectivePlaceId || ''}
                               onChange={(e) => setSelectedConfirmPlace(e.target.value)}
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900"
                             >
                               {placeSummary.ranked.map((item) => (
                                 <option key={item.place.id} value={item.place.id}>
-                                  {item.place.name} ({item.likes} lượt thích)
+                                  {item.place.name} ({item.likes} thích)
                                 </option>
                               ))}
                             </select>
@@ -757,21 +656,21 @@ export function ResultsDashboardStep({
                       </div>
                     )}
 
-                  <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <button
                       type="button"
                       onClick={onToggleLock}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap"
                     >
                       {room.isLocked ? (
                         <>
                           <Unlock className="w-4 h-4" />
-                          <span>Mở khóa bình chọn</span>
+                          <span>Mở khóa</span>
                         </>
                       ) : (
                         <>
                           <Lock className="w-4 h-4" />
-                          <span>Khóa bình chọn</span>
+                          <span>Khóa phòng</span>
                         </>
                       )}
                     </button>
@@ -780,7 +679,7 @@ export function ResultsDashboardStep({
                       <button
                         type="button"
                         onClick={handleConfirmSubmit}
-                        className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap"
+                        className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
                       >
                         <CheckCircle2 className="w-4 h-4" />
                         <span>Xác nhận chốt kèo</span>
@@ -794,12 +693,121 @@ export function ResultsDashboardStep({
                   <button
                     type="button"
                     onClick={onSwitchToHost}
-                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold transition-colors"
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold transition-colors"
                   >
-                    Thử vai trò Người tạo phòng ({hostMember.nickname}) để khóa & chốt kèo
+                    Chuyển sang vai trò Chủ phòng ({hostMember.nickname})
                   </button>
                 )
               )}
+            </div>
+
+            {/* Share Summary */}
+            <div className="p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">Tóm tắt chia sẻ</h3>
+              <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 rounded-xl p-3.5 leading-relaxed select-all">
+                {shareText}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopySummary}
+                  className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  {copyFeedback?.target === 'summary' && copyFeedback.ok ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>Sao chép tóm tắt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  {copyFeedback?.target === 'link' && copyFeedback.ok ? (
+                    <Check className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>Link mời</span>
+                </button>
+              </div>
+              {copyFeedback && (
+                <p
+                  role="status"
+                  className={`text-xs font-medium ${
+                    copyFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {copyFeedback.message}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Member Progress (STRICTLY NO BUDGET NUMBERS SHOWN!) */}
+          <div
+            className={`bg-white rounded-2xl border border-slate-200 p-5 space-y-3 ${
+              showPlaces ? '' : 'lg:col-span-6'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+                <Users className="w-4 h-4 text-slate-400" />
+                Thành viên ({room.members.length})
+              </h3>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {completedMembers}/{totalMembers} xong
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {room.members.map((member) => {
+                const timeDone = member.availableSlots.length > 0;
+                const budgetDone =
+                  member.privateBudgetVnd !== null && member.privateBudgetVnd > 0;
+                const votedPlaces = Object.keys(member.placeVotes).length;
+
+                const parts: Array<{ key: string; label: string; done: boolean }> = [];
+                if (showTime) parts.push({ key: 'time', label: `Giờ ${timeDone ? '✓' : '—'}`, done: timeDone });
+                if (showBudget) parts.push({ key: 'budget', label: `Ngân sách ${budgetDone ? '✓' : '—'}`, done: budgetDone });
+                if (showPlaces) {
+                  parts.push({
+                    key: 'places',
+                    label: `Quán ${votedPlaces}/${room.places.length}`,
+                    done: votedPlaces >= room.places.length,
+                  });
+                }
+
+                return (
+                  <div
+                    key={member.id}
+                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">
+                        {member.nickname}
+                        {member.id === currentMember.id ? ' (Bạn)' : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        {member.isHost ? 'Chủ phòng' : 'Thành viên'}
+                      </p>
+                    </div>
+
+                    <p className="text-[11px] text-right shrink-0 tabular-nums">
+                      {parts.map((st, idx) => (
+                        <span key={st.key}>
+                          {idx > 0 ? ' · ' : ''}
+                          <span className={st.done ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                            {st.label}
+                          </span>
+                        </span>
+                      ))}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

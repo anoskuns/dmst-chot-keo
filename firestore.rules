@@ -64,7 +64,7 @@ service cloud.firestore {
           'uid', 'roomCode', 'title', 'area', 'coverImage', 'activities',
           'eventDate', 'memberNames', 'role', 'status',
           'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary',
-          'createdAt', 'updatedAt'
+          'hasTripPlanner', 'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid) &&
         data.roomCode is string && data.roomCode.size() >= 2 && data.roomCode.size() <= 32 && isValidId(data.roomCode) &&
@@ -79,6 +79,7 @@ service cloud.firestore {
         data.confirmedSlotLabel is string && data.confirmedSlotLabel.size() <= 120 &&
         data.confirmedPlaceName is string && data.confirmedPlaceName.size() <= 140 &&
         data.confirmedBudgetSummary is string && data.confirmedBudgetSummary.size() <= 80 &&
+        (!('hasTripPlanner' in data) || data.hasTripPlanner is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -104,6 +105,39 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidTripPlannerMap(tp) {
+      return tp is map &&
+        tp.keys().hasAll([
+          'initializedAt', 'tripTitle', 'area', 'departureDateIso', 'numDays',
+          'isFinalized', 'placePool', 'itinerary', 'packingList', 'expenses',
+          'tasks', 'proposals', 'updatedAt'
+        ]) &&
+        tp.keys().hasOnly([
+          'initializedAt', 'tripTitle', 'area', 'departureDateIso', 'numDays',
+          'inheritedPerPersonBudgetVnd', 'inheritedBudgetLabel',
+          'isFinalized', 'finalizedAt', 'finalizedBy',
+          'placePool', 'itinerary', 'packingList', 'expenses',
+          'tasks', 'proposals', 'updatedAt'
+        ]) &&
+        tp.initializedAt is string && tp.initializedAt.size() <= 64 &&
+        tp.tripTitle is string && tp.tripTitle.size() >= 1 && tp.tripTitle.size() <= 140 &&
+        tp.area is string && tp.area.size() >= 1 && tp.area.size() <= 120 &&
+        tp.departureDateIso is string && tp.departureDateIso.size() <= 32 &&
+        tp.numDays is int && tp.numDays >= 1 && tp.numDays <= 14 &&
+        (!('inheritedPerPersonBudgetVnd' in tp) || tp.inheritedPerPersonBudgetVnd == null || tp.inheritedPerPersonBudgetVnd is number) &&
+        (!('inheritedBudgetLabel' in tp) || tp.inheritedBudgetLabel == null || (tp.inheritedBudgetLabel is string && tp.inheritedBudgetLabel.size() <= 100)) &&
+        tp.isFinalized is bool &&
+        (!('finalizedAt' in tp) || tp.finalizedAt == null || (tp.finalizedAt is string && tp.finalizedAt.size() <= 64)) &&
+        (!('finalizedBy' in tp) || tp.finalizedBy == null || (tp.finalizedBy is string && tp.finalizedBy.size() <= 80)) &&
+        tp.placePool is list && tp.placePool.size() <= 40 &&
+        tp.itinerary is list && tp.itinerary.size() <= 120 &&
+        tp.packingList is list && tp.packingList.size() <= 120 &&
+        tp.expenses is list && tp.expenses.size() <= 120 &&
+        tp.tasks is list && tp.tasks.size() <= 100 &&
+        tp.proposals is list && tp.proposals.size() <= 60 &&
+        tp.updatedAt is string && tp.updatedAt.size() <= 64;
+    }
+
     function isValidSharedRoom(data, roomCode) {
       return data.keys().hasAll([
           'code', 'ownerId', 'title', 'area', 'activity', 'activities',
@@ -113,8 +147,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'code', 'ownerId', 'title', 'area', 'activity', 'activities',
-          'enableTimeStep', 'features', 'days', 'places', 'members',
-          'isLocked', 'isDemo', 'status', 'confirmedPlan', 'createdAtIso',
+          'enableTimeStep', 'enableTripPlanner', 'features', 'days', 'places', 'members',
+          'isLocked', 'isDemo', 'status', 'confirmedPlan', 'tripPlanner', 'createdAtIso',
           'createdAt', 'updatedAt'
         ]) &&
         data.code is string && data.code == roomCode && data.code.size() >= 2 && data.code.size() <= 32 && isValidId(data.code) &&
@@ -124,6 +158,7 @@ service cloud.firestore {
         data.activity is string && data.activity.size() >= 1 && data.activity.size() <= 40 &&
         isValidStringList(data.activities, 6) &&
         data.enableTimeStep is bool &&
+        (!('enableTripPlanner' in data) || data.enableTripPlanner is bool) &&
         data.features is map &&
         data.days is list && data.days.size() <= 14 &&
         data.places is list && data.places.size() <= 16 &&
@@ -132,6 +167,7 @@ service cloud.firestore {
         data.isDemo is bool &&
         data.status in ['active', 'expired'] &&
         (data.confirmedPlan == null || data.confirmedPlan is map) &&
+        (!('tripPlanner' in data) || data.tripPlanner == null || isValidTripPlannerMap(data.tripPlanner)) &&
         data.createdAtIso is string && data.createdAtIso.size() <= 64 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -185,10 +221,11 @@ service cloud.firestore {
           existing().status != 'cancelled' &&
           parentUserExists(userId) &&
           (
-            // Action 1: Sync trip details / member list / confirmed plan from room
+            // Action 1: Sync trip details / member list / confirmed plan / trip planner flag from room
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'area', 'coverImage', 'activities', 'eventDate', 'memberNames',
-              'status', 'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary', 'updatedAt'
+              'status', 'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary',
+              'hasTripPlanner', 'updatedAt'
             ]) ||
             // Action 2: Explicitly update trip status (upcoming -> completed / cancelled)
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
@@ -236,16 +273,25 @@ service cloud.firestore {
         incoming().createdAtIso == existing().createdAtIso &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1 (Host/Owner): Can update lock state, confirmed plan, status, or members
+          // Tier 1 (Host/Owner): Can update lock state, confirmed plan, status, members, or Trip Planner
           (existing().ownerId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'members', 'isLocked', 'confirmedPlan', 'status', 'updatedAt'
+              'members', 'isLocked', 'confirmedPlan', 'status', 'tripPlanner', 'updatedAt'
             ])) ||
-          // Tier 2 (Participant): Can join or submit votes/slots/budget while room is active & unlocked
+          // Tier 2A (Participant): Can join or submit votes/slots/budget while room is active & unlocked
           (!existing().isLocked &&
             existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'members', 'updatedAt'
+            ])) ||
+          // Tier 2B (Participant in Trip Planner): Can update packing/tasks/proposals when Trip Planner is active
+          (existing().status == 'active' &&
+            'enableTripPlanner' in existing() &&
+            existing().enableTripPlanner == true &&
+            'tripPlanner' in existing() &&
+            existing().tripPlanner != null &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'tripPlanner', 'updatedAt'
             ]))
         );
 

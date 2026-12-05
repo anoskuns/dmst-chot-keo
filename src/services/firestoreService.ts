@@ -16,6 +16,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   RoomData,
+  TripPlannerData,
   TripRole,
   TripStatus,
   UserFavorite,
@@ -188,6 +189,7 @@ export function subscribeUserTrips(
           confirmedSlotLabel: String(d.confirmedSlotLabel || ''),
           confirmedPlaceName: String(d.confirmedPlaceName || ''),
           confirmedBudgetSummary: String(d.confirmedBudgetSummary || ''),
+          hasTripPlanner: Boolean(d.hasTripPlanner),
           createdAtMs: timestampToMs(d.createdAt),
           updatedAtMs: timestampToMs(d.updatedAt),
         };
@@ -244,6 +246,7 @@ export async function upsertUserTripFromRoom(
   const confirmedSlotLabel = clampString(room.confirmedPlan?.slotLabel, 120, '');
   const confirmedPlaceName = clampString(room.confirmedPlan?.placeName, 140, '');
   const confirmedBudgetSummary = clampString(room.confirmedPlan?.budgetSummary, 80, '');
+  const hasTripPlanner = Boolean(room.enableTripPlanner);
 
   try {
     const existingSnap = await getDoc(ref);
@@ -265,6 +268,7 @@ export async function upsertUserTripFromRoom(
         confirmedSlotLabel,
         confirmedPlaceName,
         confirmedBudgetSummary,
+        hasTripPlanner,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -282,6 +286,7 @@ export async function upsertUserTripFromRoom(
         confirmedSlotLabel,
         confirmedPlaceName,
         confirmedBudgetSummary,
+        hasTripPlanner,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -391,17 +396,77 @@ export async function removeUserFavorite(uid: string, favId: string): Promise<vo
   }
 }
 
+function sanitizeTripPlannerForFirestore(
+  tp: TripPlannerData | null | undefined
+): TripPlannerData | null {
+  if (!tp) return null;
+  const cleaned: TripPlannerData = {
+    initializedAt: clampString(tp.initializedAt, 64, new Date().toISOString()),
+    tripTitle: clampString(tp.tripTitle, 140, 'Chuyến đi nhóm'),
+    area: clampString(tp.area, 120, 'TP.HCM'),
+    departureDateIso: clampString(tp.departureDateIso, 32, '2026-12-04'),
+    numDays: Math.max(1, Math.min(14, Math.round(tp.numDays || 1))),
+    inheritedPerPersonBudgetVnd:
+      typeof tp.inheritedPerPersonBudgetVnd === 'number'
+        ? tp.inheritedPerPersonBudgetVnd
+        : null,
+    inheritedBudgetLabel: tp.inheritedBudgetLabel
+      ? clampString(tp.inheritedBudgetLabel, 100)
+      : null,
+    isFinalized: Boolean(tp.isFinalized),
+    placePool: (tp.placePool || []).slice(0, 40),
+    itinerary: (tp.itinerary || []).slice(0, 120),
+    packingList: (tp.packingList || []).slice(0, 120),
+    expenses: (tp.expenses || []).slice(0, 120),
+    tasks: (tp.tasks || []).slice(0, 100),
+    proposals: (tp.proposals || []).slice(0, 60),
+    updatedAt: clampString(tp.updatedAt, 64, new Date().toISOString()),
+  };
+  if (tp.finalizedAt) cleaned.finalizedAt = clampString(tp.finalizedAt, 64);
+  if (tp.finalizedBy) cleaned.finalizedBy = clampString(tp.finalizedBy, 80);
+  // Strip any undefined fields nested inside array entries so Firestore accepts the map cleanly
+  return JSON.parse(JSON.stringify(cleaned)) as TripPlannerData;
+}
+
+function hydrateSharedRoomDoc(d: Record<string, unknown>, fallbackCode: string): RoomData {
+  const raw: RoomData = {
+    code: String(d.code || fallbackCode),
+    ownerId: String(d.ownerId || ''),
+    title: String(d.title || 'Kèo đi chơi'),
+    area: String(d.area || ''),
+    activity: (d.activity as RoomData['activity']) || 'Ăn uống',
+    activities: Array.isArray(d.activities)
+      ? (d.activities as RoomData['activities'])
+      : ['Ăn uống'],
+    enableTimeStep: Boolean(d.enableTimeStep),
+    enableTripPlanner: Boolean(d.enableTripPlanner),
+    features: (d.features as RoomData['features']) || { time: true, budget: true, places: true },
+    days: Array.isArray(d.days) ? (d.days as RoomData['days']) : [],
+    places: Array.isArray(d.places) ? (d.places as RoomData['places']) : [],
+    members: Array.isArray(d.members) ? (d.members as RoomData['members']) : [],
+    isLocked: Boolean(d.isLocked),
+    isDemo: Boolean(d.isDemo),
+    status: d.status === 'expired' ? 'expired' : 'active',
+    confirmedPlan: (d.confirmedPlan as RoomData['confirmedPlan']) || null,
+    tripPlanner: (d.tripPlanner as TripPlannerData | null) || null,
+    createdAt: String(d.createdAtIso || new Date().toISOString()),
+  };
+  return normalizeRoomData(raw);
+}
+
 /**
  * Persists a shared room document in /rooms/{roomCode} for cross-session persistence.
  */
 export async function saveSharedRoomToFirestore(
   room: RoomData,
-  currentUid: string
+  currentUid: string,
+  syncScope: 'all' | 'planner' = 'all'
 ): Promise<void> {
   if (room.isDemo) return;
   const code = sanitizeDocId(room.code);
   const path = `rooms/${code}`;
   const ref = doc(db, 'rooms', code);
+  const safeTripPlanner = sanitizeTripPlannerForFirestore(room.tripPlanner);
 
   try {
     const snap = await getDoc(ref);
@@ -409,11 +474,30 @@ export async function saveSharedRoomToFirestore(
       const existingData = snap.data();
       const isOwner = existingData.ownerId === currentUid;
       if (isOwner) {
+        if (syncScope === 'planner') {
+          await updateDoc(ref, {
+            tripPlanner: safeTripPlanner,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            members: room.members.slice(0, 25),
+            isLocked: Boolean(room.isLocked),
+            confirmedPlan: room.confirmedPlan ?? null,
+            status: room.status === 'expired' ? 'expired' : 'active',
+            tripPlanner: safeTripPlanner,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else if (
+        syncScope === 'planner' &&
+        existingData.status === 'active' &&
+        existingData.enableTripPlanner === true &&
+        existingData.tripPlanner != null &&
+        safeTripPlanner != null
+      ) {
         await updateDoc(ref, {
-          members: room.members.slice(0, 25),
-          isLocked: Boolean(room.isLocked),
-          confirmedPlan: room.confirmedPlan ?? null,
-          status: room.status === 'expired' ? 'expired' : 'active',
+          tripPlanner: safeTripPlanner,
           updatedAt: serverTimestamp(),
         });
       } else if (!existingData.isLocked && existingData.status === 'active') {
@@ -431,6 +515,7 @@ export async function saveSharedRoomToFirestore(
         activity: clampString(room.activity, 40, 'Ăn uống'),
         activities: (room.activities || [room.activity]).slice(0, 6),
         enableTimeStep: Boolean(room.enableTimeStep),
+        enableTripPlanner: Boolean(room.enableTripPlanner),
         features: room.features,
         days: room.days.slice(0, 14),
         places: room.places.slice(0, 16),
@@ -439,6 +524,7 @@ export async function saveSharedRoomToFirestore(
         isDemo: false,
         status: room.status === 'expired' ? 'expired' : 'active',
         confirmedPlan: room.confirmedPlan ?? null,
+        tripPlanner: safeTripPlanner,
         createdAtIso: clampString(room.createdAt, 64, new Date().toISOString()),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -455,27 +541,34 @@ export async function fetchSharedRoomFromFirestore(roomCode: string): Promise<Ro
   try {
     const snap = await getDoc(doc(db, 'rooms', code));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    const raw: RoomData = {
-      code: String(d.code || code),
-      ownerId: String(d.ownerId || ''),
-      title: String(d.title || 'Kèo đi chơi'),
-      area: String(d.area || ''),
-      activity: d.activity || 'Ăn uống',
-      activities: Array.isArray(d.activities) ? d.activities : ['Ăn uống'],
-      enableTimeStep: Boolean(d.enableTimeStep),
-      features: d.features || { time: true, budget: true, places: true },
-      days: Array.isArray(d.days) ? d.days : [],
-      places: Array.isArray(d.places) ? d.places : [],
-      members: Array.isArray(d.members) ? d.members : [],
-      isLocked: Boolean(d.isLocked),
-      isDemo: Boolean(d.isDemo),
-      status: d.status === 'expired' ? 'expired' : 'active',
-      confirmedPlan: d.confirmedPlan || null,
-      createdAt: String(d.createdAtIso || new Date().toISOString()),
-    };
-    return normalizeRoomData(raw);
+    return hydrateSharedRoomDoc(snap.data(), code);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+export function subscribeSharedRoomFromFirestore(
+  roomCode: string,
+  onData: (room: RoomData | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const path = `rooms/${code}`;
+  return onSnapshot(
+    doc(db, 'rooms', code),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(hydrateSharedRoomDoc(snap.data(), code));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        onError?.(e as Error);
+      }
+    }
+  );
 }

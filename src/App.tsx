@@ -19,18 +19,24 @@ import {
   generateRoomCode,
   normalizeRoomData,
 } from './data/demoData';
-import { fetchSharedRoomFromFirestore } from './services/firestoreService';
+import {
+  fetchSharedRoomFromFirestore,
+  subscribeSharedRoomFromFirestore,
+} from './services/firestoreService';
 import {
   ActivityType,
   AppView,
   ConfirmedPlan,
   MemberRecord,
   PlaceVoteValue,
+  PlannerTabId,
   ProfileTabId,
   RoomData,
   RoomFeatures,
+  TripPlannerData,
 } from './types/room';
 import { buildRoomDays, getEnabledSteps } from './utils/calculations';
+import { initializeTripPlannerFromRoom } from './utils/tripPlanner';
 
 const STORAGE_KEY = 'chotkeo_prototype_rooms_v1';
 
@@ -69,6 +75,8 @@ export default function App() {
   const roomsRef = useRef<Record<string, RoomData>>(rooms);
   roomsRef.current = rooms;
 
+  const plannerSyncTimerRef = useRef<number | null>(null);
+
   const [activeMemberByRoom, setActiveMemberByRoom] = useState<Record<string, string>>({});
   const [view, setView] = useState<AppView>(() => {
     if (typeof window !== 'undefined') {
@@ -92,6 +100,15 @@ export default function App() {
     }
   }, [rooms]);
 
+  // Clear pending debounced planner sync on unmount
+  useEffect(() => {
+    return () => {
+      if (plannerSyncTimerRef.current !== null) {
+        window.clearTimeout(plannerSyncTimerRef.current);
+      }
+    };
+  }, []);
+
   // Scroll to top cleanly when switching main views or room steps
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -101,6 +118,34 @@ export default function App() {
   const activeMemberId = activeRoom ? activeMemberByRoom[activeRoom.code] : undefined;
   const currentMember =
     activeRoom?.members.find((m) => m.id === activeMemberId) || activeRoom?.members[0] || null;
+
+  // Live Firestore subscription when signed-in user is inside an active non-demo room
+  const activeNonDemoRoomCode =
+    view.kind === 'room' && activeRoom && !activeRoom.isDemo ? activeRoom.code : null;
+
+  useEffect(() => {
+    if (!authReady || !user || !activeNonDemoRoomCode) return;
+    const unsubscribe = subscribeSharedRoomFromFirestore(
+      activeNonDemoRoomCode,
+      (remoteRoom) => {
+        if (!remoteRoom) return;
+        setRooms((prev) => {
+          const local = prev[remoteRoom.code];
+          if (local && JSON.stringify(local) === JSON.stringify(remoteRoom)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [remoteRoom.code]: remoteRoom,
+          };
+        });
+      },
+      () => {
+        // Silently keep local room state if remote listener fails
+      }
+    );
+    return unsubscribe;
+  }, [authReady, user, activeNonDemoRoomCode]);
 
   const openAuthModal = useCallback((reason?: string, afterAuthAction?: () => void) => {
     setAuthModal({ open: true, reason, afterAuthAction });
@@ -139,7 +184,11 @@ export default function App() {
   );
 
   const updateRoom = useCallback(
-    (roomCode: string, updater: (room: RoomData) => RoomData) => {
+    (
+      roomCode: string,
+      updater: (room: RoomData) => RoomData,
+      syncScope: 'all' | 'planner' = 'all'
+    ) => {
       const target = roomsRef.current[roomCode];
       if (!target) return;
       const updated = updater(target);
@@ -148,7 +197,19 @@ export default function App() {
         [roomCode]: updated,
       }));
       if (user && !updated.isDemo) {
-        void syncRoomWithAccount(updated);
+        if (syncScope === 'planner') {
+          if (plannerSyncTimerRef.current !== null) {
+            window.clearTimeout(plannerSyncTimerRef.current);
+          }
+          plannerSyncTimerRef.current = window.setTimeout(() => {
+            const latest = roomsRef.current[roomCode];
+            if (latest && !latest.isDemo) {
+              void syncRoomWithAccount(latest, undefined, 'planner');
+            }
+          }, 450);
+        } else {
+          void syncRoomWithAccount(updated, undefined, 'all');
+        }
       }
     },
     [user, syncRoomWithAccount]
@@ -171,6 +232,7 @@ export default function App() {
     startDateIso: string;
     numDays: number;
     features: RoomFeatures;
+    enableTripPlanner: boolean;
     hostNickname: string;
   }): RoomData => {
     const code = generateRoomCode(Object.keys(roomsRef.current));
@@ -197,6 +259,7 @@ export default function App() {
       activity: safeActivities[0],
       activities: safeActivities,
       enableTimeStep: params.features.time,
+      enableTripPlanner: params.enableTripPlanner,
       features: { ...params.features },
       days: buildRoomDays(params.startDateIso, params.numDays),
       places: params.features.places
@@ -207,6 +270,7 @@ export default function App() {
       isDemo: false,
       status: 'active',
       confirmedPlan: null,
+      tripPlanner: null,
       createdAt: new Date().toISOString(),
       ownerId: user?.uid,
     };
@@ -215,7 +279,7 @@ export default function App() {
     setActiveMemberByRoom((prev) => ({ ...prev, [code]: hostId }));
 
     if (user) {
-      void syncRoomWithAccount(newRoom, 'creator');
+      void syncRoomWithAccount(newRoom, 'creator', 'all');
     }
 
     return newRoom;
@@ -235,21 +299,61 @@ export default function App() {
     setView({ kind: 'room', roomCode: target.code, step: firstStep });
   };
 
-  const handleOpenTripRoom = useCallback(
-    async (roomCode: string) => {
+  const handleStartTripPlanner = useCallback(
+    (roomCode: string, initialTab: PlannerTabId = 'itinerary') => {
+      const target = roomsRef.current[roomCode];
+      if (!target || !target.enableTripPlanner) return;
+
+      if (!target.tripPlanner) {
+        const initialized = initializeTripPlannerFromRoom(target);
+        updateRoom(
+          roomCode,
+          (room) => ({
+            ...room,
+            tripPlanner: initialized,
+          }),
+          'all'
+        );
+      }
+
+      setView({
+        kind: 'room',
+        roomCode: target.code,
+        step: 'planner',
+        plannerTab: initialTab,
+      });
+    },
+    [updateRoom]
+  );
+
+  const handleUpdateTripPlanner = useCallback(
+    (roomCode: string, updater: (prev: TripPlannerData) => TripPlannerData) => {
+      updateRoom(
+        roomCode,
+        (room) => {
+          if (!room.tripPlanner) return room;
+          const next = updater(room.tripPlanner);
+          return {
+            ...room,
+            tripPlanner: {
+              ...next,
+              updatedAt: new Date().toISOString(),
+            },
+          };
+        },
+        'planner'
+      );
+    },
+    [updateRoom]
+  );
+
+  const resolveAndActivateRoom = useCallback(
+    async (roomCode: string): Promise<RoomData | null> => {
       let target: RoomData | null = roomsRef.current[roomCode] || null;
       if (!target) {
         target = await lookupRemoteRoom(roomCode);
       }
-
-      if (!target) {
-        setView({
-          kind: 'join',
-          prefillCode: roomCode,
-          errorReason: `Không tìm thấy dữ liệu phòng ${roomCode}. Bạn có thể thử tìm lại mã phòng.`,
-        });
-        return;
-      }
+      if (!target) return null;
 
       const displayNameLower = (profile?.displayName || user?.displayName || '').trim().toLowerCase();
       const matchedMember =
@@ -263,10 +367,58 @@ export default function App() {
       if (matchedMember) {
         setActiveMemberByRoom((prev) => ({ ...prev, [target!.code]: matchedMember.id }));
       }
+      return target;
+    },
+    [lookupRemoteRoom, profile?.displayName, user]
+  );
+
+  const handleOpenTripRoom = useCallback(
+    async (roomCode: string) => {
+      const target = await resolveAndActivateRoom(roomCode);
+      if (!target) {
+        setView({
+          kind: 'join',
+          prefillCode: roomCode,
+          errorReason: `Không tìm thấy dữ liệu phòng ${roomCode}. Bạn có thể thử tìm lại mã phòng.`,
+        });
+        return;
+      }
+
       const firstStep = getEnabledSteps(target)[0];
       setView({ kind: 'room', roomCode: target.code, step: firstStep });
     },
-    [lookupRemoteRoom, profile?.displayName, user]
+    [resolveAndActivateRoom]
+  );
+
+  const handleOpenTripPlannerFromProfile = useCallback(
+    async (roomCode: string, tab: PlannerTabId) => {
+      const target = await resolveAndActivateRoom(roomCode);
+      if (!target) {
+        setView({
+          kind: 'join',
+          prefillCode: roomCode,
+          errorReason: `Không tìm thấy dữ liệu phòng ${roomCode}.`,
+        });
+        return;
+      }
+
+      if (target.enableTripPlanner) {
+        if (!target.tripPlanner) {
+          const initialized = initializeTripPlannerFromRoom(target);
+          setRooms((prev) => ({
+            ...prev,
+            [target.code]: { ...target, tripPlanner: initialized },
+          }));
+          if (user && !target.isDemo) {
+            void syncRoomWithAccount({ ...target, tripPlanner: initialized }, undefined, 'all');
+          }
+        }
+        setView({ kind: 'room', roomCode: target.code, step: 'planner', plannerTab: tab });
+      } else {
+        setView({ kind: 'room', roomCode: target.code, step: 'results' });
+      }
+    },
+    [resolveAndActivateRoom, syncRoomWithAccount, user]
   );
 
   const handleJoinAsNewMember = (
@@ -314,7 +466,7 @@ export default function App() {
     setActiveMemberByRoom((prev) => ({ ...prev, [roomCode]: newMemberId }));
 
     if (user && !updatedRoom.isDemo) {
-      void syncRoomWithAccount(updatedRoom, 'participant');
+      void syncRoomWithAccount(updatedRoom, 'participant', 'all');
     }
 
     const firstStep = getEnabledSteps(updatedRoom)[0];
@@ -339,7 +491,7 @@ export default function App() {
         };
         setRooms((prev) => ({ ...prev, [roomCode]: nextRoom }));
       }
-      void syncRoomWithAccount(nextRoom, chosen.isHost ? 'creator' : 'participant');
+      void syncRoomWithAccount(nextRoom, chosen.isHost ? 'creator' : 'participant', 'all');
     }
 
     setActiveMemberByRoom((prev) => ({ ...prev, [roomCode]: memberId }));
@@ -410,6 +562,7 @@ export default function App() {
             initialTab={view.tab}
             onOpenAuthModal={(reason) => openAuthModal(reason)}
             onOpenTripRoom={handleOpenTripRoom}
+            onOpenTripPlanner={handleOpenTripPlannerFromProfile}
             onCreateRoom={() => setView({ kind: 'create' })}
             onSignedOut={() => setView({ kind: 'home' })}
           />
@@ -420,7 +573,23 @@ export default function App() {
             room={activeRoom}
             currentMember={currentMember}
             activeStep={view.step}
-            onChangeStep={(step) => setView({ kind: 'room', roomCode: activeRoom.code, step })}
+            activePlannerTab={view.plannerTab || 'itinerary'}
+            onChangeStep={(step) =>
+              setView({
+                kind: 'room',
+                roomCode: activeRoom.code,
+                step,
+                plannerTab: view.plannerTab,
+              })
+            }
+            onChangePlannerTab={(plannerTab) =>
+              setView({
+                kind: 'room',
+                roomCode: activeRoom.code,
+                step: 'planner',
+                plannerTab,
+              })
+            }
             onToggleSlot={(slotKey) => {
               if (activeRoom.isLocked) return;
               updateCurrentMember(activeRoom.code, currentMember.id, (member) => {
@@ -491,6 +660,8 @@ export default function App() {
                 confirmedPlan: null,
               }));
             }}
+            onStartTripPlanner={() => handleStartTripPlanner(activeRoom.code, 'itinerary')}
+            onUpdateTripPlanner={(updater) => handleUpdateTripPlanner(activeRoom.code, updater)}
             onSwitchMember={(memberId) => {
               setActiveMemberByRoom((prev) => ({
                 ...prev,

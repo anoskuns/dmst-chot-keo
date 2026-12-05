@@ -26,14 +26,15 @@ export function Footer({
               <button
                 type="button"
                 onClick={onNavigateHome}
-                className="inline-flex items-center gap-2.5 text-left"
+                aria-label="Chốt Kèo — Về trang chủ"
+                className="inline-flex items-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-xl"
               >
-                <span className="w-8 h-8 rounded-xl bg-orange-600 text-white font-display font-extrabold text-xs inline-flex items-center justify-center">
-                  CK
-                </span>
-                <span className="text-lg font-extrabold font-display tracking-tight text-slate-900">
-                  Chốt Kèo
-                </span>
+                <img
+                  src="/assets/aistudio/Logo_Ch_t_K_o_xanh_v_ng_vui_nh_n_79c43f92.webp"
+                  alt="Chốt Kèo"
+                  referrerPolicy="no-referrer"
+                  className="h-10 w-auto object-contain"
+                />
               </button>
               <p className="text-sm text-slate-500 leading-relaxed max-w-sm">
                 Nền tảng giúp nhóm bạn thống nhất thời gian, ngân sách riêng tư và địa điểm đi chơi

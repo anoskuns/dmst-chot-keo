@@ -2,6 +2,7 @@ import {
   BarChart3,
   CalendarDays,
   Check,
+  Map as MapIcon,
   MapPin,
   RefreshCw,
   ShieldCheck,
@@ -11,8 +12,10 @@ import {
   ConfirmedPlan,
   MemberRecord,
   PlaceVoteValue,
+  PlannerTabId,
   RoomData,
   RoomStepId,
+  TripPlannerData,
 } from '../types/room';
 import {
   getEnabledSteps,
@@ -23,12 +26,15 @@ import { PlaceSwipeStep } from './steps/PlaceSwipeStep';
 import { PrivateBudgetStep } from './steps/PrivateBudgetStep';
 import { ResultsDashboardStep } from './steps/ResultsDashboardStep';
 import { TimeHeatmapStep } from './steps/TimeHeatmapStep';
+import { TripPlannerWorkspace } from './trip-planner/TripPlannerWorkspace';
 
 interface RoomWorkspaceProps {
   room: RoomData;
   currentMember: MemberRecord;
   activeStep: RoomStepId;
+  activePlannerTab: PlannerTabId;
   onChangeStep: (step: RoomStepId) => void;
+  onChangePlannerTab: (tab: PlannerTabId) => void;
   onToggleSlot: (slotKey: string) => void;
   onSetSlots: (slotKeys: string[]) => void;
   onSaveBudget: (amountVnd: number) => void;
@@ -37,6 +43,8 @@ interface RoomWorkspaceProps {
   onToggleLock: () => void;
   onConfirmPlan: (plan: ConfirmedPlan) => void;
   onClearConfirmedPlan: () => void;
+  onStartTripPlanner: () => void;
+  onUpdateTripPlanner: (updater: (prev: TripPlannerData) => TripPlannerData) => void;
   onSwitchMember: (memberId: string) => void;
   onResetDemo?: () => void;
   onRequireAuth?: () => void;
@@ -46,7 +54,9 @@ export function RoomWorkspace({
   room,
   currentMember,
   activeStep,
+  activePlannerTab,
   onChangeStep,
+  onChangePlannerTab,
   onToggleSlot,
   onSetSlots,
   onSaveBudget,
@@ -55,6 +65,8 @@ export function RoomWorkspace({
   onToggleLock,
   onConfirmPlan,
   onClearConfirmedPlan,
+  onStartTripPlanner,
+  onUpdateTripPlanner,
   onSwitchMember,
   onResetDemo,
   onRequireAuth,
@@ -90,6 +102,12 @@ export function RoomWorkspace({
       shortLabel: 'Kết quả',
       done: Boolean(room.confirmedPlan),
       icon: BarChart3,
+    },
+    planner: {
+      label: 'Lập lịch trình',
+      shortLabel: 'Lịch trình',
+      done: Boolean(room.tripPlanner?.isFinalized),
+      icon: MapIcon,
     },
   };
 
@@ -135,7 +153,13 @@ export function RoomWorkspace({
                 <button
                   key={step.id}
                   type="button"
-                  onClick={() => onChangeStep(step.id)}
+                  onClick={() => {
+                    if (step.id === 'planner' && !room.tripPlanner) {
+                      onStartTripPlanner();
+                    } else {
+                      onChangeStep(step.id);
+                    }
+                  }}
                   aria-current={isCurrent ? 'step' : undefined}
                   className={`min-h-[44px] px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center sm:justify-start gap-2 transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
                     isCurrent
@@ -251,11 +275,23 @@ export function RoomWorkspace({
             onToggleLock={onToggleLock}
             onConfirmPlan={onConfirmPlan}
             onClearConfirmedPlan={onClearConfirmedPlan}
+            onStartTripPlanner={room.enableTripPlanner ? onStartTripPlanner : undefined}
             onSwitchToHost={
               hostMember && hostMember.id !== currentMember.id
                 ? () => onSwitchMember(hostMember.id)
                 : undefined
             }
+          />
+        )}
+
+        {effectiveStep === 'planner' && room.enableTripPlanner && room.tripPlanner && (
+          <TripPlannerWorkspace
+            room={room}
+            planner={room.tripPlanner}
+            currentMember={currentMember}
+            activeTab={activePlannerTab}
+            onChangeTab={onChangePlannerTab}
+            onUpdatePlanner={onUpdateTripPlanner}
           />
         )}
       </main>

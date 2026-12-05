@@ -7,6 +7,7 @@ import {
   Copy,
   Heart,
   Loader2,
+  Map as MapIcon,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -29,22 +30,26 @@ interface CreateRoomViewProps {
     startDateIso: string;
     numDays: number;
     features: RoomFeatures;
+    enableTripPlanner: boolean;
     hostNickname: string;
   }) => RoomData;
   onEnterRoom: (roomCode: string) => void;
   onBackHome: () => void;
 }
 
+type FeatureCardKey = keyof RoomFeatures | 'tripPlanner';
+
 const ACTIVITIES: ActivityType[] = ['Ăn uống', 'Cà phê', 'Vui chơi', 'Dã ngoại/khác'];
 
-const FEATURE_META: Array<{
-  key: keyof RoomFeatures;
+const FEATURE_CARDS: Array<{
+  key: FeatureCardKey;
   label: string;
   icon: typeof CalendarDays;
 }> = [
   { key: 'time', label: 'Heatmap giờ rảnh', icon: CalendarDays },
   { key: 'budget', label: 'Ngân sách riêng tư', icon: ShieldCheck },
   { key: 'places', label: 'Quẹt địa điểm', icon: Heart },
+  { key: 'tripPlanner', label: 'Trip Planner', icon: MapIcon },
 ];
 
 export function CreateRoomView({
@@ -60,7 +65,9 @@ export function CreateRoomView({
   const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES });
   const [featureNotice, setFeatureNotice] = useState('');
   const [startDateIso, setStartDateIso] = useState('2026-12-04');
-  const [numDays, setNumDays] = useState(4);
+  const [numDays, setNumDays] = useState(3);
+  const [enableTripPlanner, setEnableTripPlanner] = useState(true);
+  const [plannerTouched, setPlannerTouched] = useState(false);
   const [hostNickname, setHostNickname] = useState(
     () => profile?.displayName || user?.displayName || ''
   );
@@ -76,9 +83,18 @@ export function CreateRoomView({
 
   const previewDays = useMemo(() => buildRoomDays(startDateIso, numDays), [startDateIso, numDays]);
   const matchedPlaceCount = useMemo(() => getMatchedPlaceCount(activities), [activities]);
-  const isDefaultFeatures = features.time && features.budget && features.places;
+
   const activeFeatureCount =
-    Number(features.time) + Number(features.budget) + Number(features.places);
+    Number(features.time) +
+    Number(features.budget) +
+    Number(features.places) +
+    Number(enableTripPlanner);
+
+  const isDefaultFeatures =
+    features.time &&
+    features.budget &&
+    features.places &&
+    enableTripPlanner === (numDays >= 2);
 
   const handleToggleActivity = (item: ActivityType) => {
     setActivityNotice('');
@@ -94,16 +110,29 @@ export function CreateRoomView({
     });
   };
 
-  const handleToggleFeature = (key: keyof RoomFeatures) => {
+  const handleToggleFeatureCard = (key: FeatureCardKey) => {
     setFeatureNotice('');
+    if (key === 'tripPlanner') {
+      setPlannerTouched(true);
+      setEnableTripPlanner((prev) => !prev);
+      return;
+    }
+
     setFeatures((prev) => {
       const next: RoomFeatures = { ...prev, [key]: !prev[key] };
       if (!next.time && !next.budget && !next.places) {
-        setFeatureNotice('Cần bật ít nhất 1 tính năng.');
+        setFeatureNotice('Cần bật ít nhất 1 bước bình chọn.');
         return prev;
       }
       return next;
     });
+  };
+
+  const handleResetDefaultFeatures = () => {
+    setFeatures({ ...DEFAULT_ROOM_FEATURES });
+    setEnableTripPlanner(numDays >= 2);
+    setPlannerTouched(false);
+    setFeatureNotice('');
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -112,7 +141,9 @@ export function CreateRoomView({
 
     if (!title.trim()) nextErrors.title = 'Nhập tên kèo.';
     if (!area.trim()) nextErrors.area = 'Nhập khu vực.';
-    if (features.time && !startDateIso) nextErrors.startDateIso = 'Chọn ngày bắt đầu.';
+    if ((features.time || enableTripPlanner) && !startDateIso) {
+      nextErrors.startDateIso = 'Chọn ngày bắt đầu.';
+    }
     if (!hostNickname.trim()) nextErrors.hostNickname = 'Nhập biệt danh của bạn.';
     else if (hostNickname.trim().length > 24) nextErrors.hostNickname = 'Tối đa 24 ký tự.';
 
@@ -132,6 +163,7 @@ export function CreateRoomView({
         startDateIso,
         numDays,
         features,
+        enableTripPlanner,
         hostNickname: hostNickname.trim(),
       });
       setCreatedRoom(room);
@@ -157,6 +189,7 @@ export function CreateRoomView({
             </h1>
             <p className="text-sm text-slate-600">
               {createdRoom.area} · {formatRoomActivities(createdRoom)}
+              {createdRoom.enableTripPlanner ? ' · Trip Planner' : ''}
             </p>
           </div>
 
@@ -251,10 +284,13 @@ export function CreateRoomView({
           <button
             type="button"
             onClick={() => {
-              setTitle('Đi ăn tối rồi cà phê cuối tuần');
-              setArea('Gần KTX Khu A');
+              setTitle('Đà Lạt cuối tuần cùng hội bạn');
+              setArea('Đà Lạt');
               setActivities(['Ăn uống', 'Cà phê']);
               setFeatures({ ...DEFAULT_ROOM_FEATURES });
+              setNumDays(3);
+              setEnableTripPlanner(true);
+              setPlannerTouched(false);
               setHostNickname(profile?.displayName || user?.displayName || 'Khánh');
               setErrors({});
               setActivityNotice('');
@@ -268,7 +304,7 @@ export function CreateRoomView({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 sm:col-span-2">
             <label htmlFor="room-title" className="block text-sm font-semibold text-slate-900">
               Tên kèo <span className="text-rose-600">*</span>
             </label>
@@ -381,18 +417,15 @@ export function CreateRoomView({
           )}
         </div>
 
-        {/* Feature Toggles: Mặc định + 3 modules */}
+        {/* Unified Features Group: Heatmap + Budget + Places + Trip Planner (2×2 Grid) */}
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-semibold text-slate-900 tabular-nums">
-              Tính năng ({activeFeatureCount}/3)
+              Tính năng ({activeFeatureCount}/4)
             </span>
             <button
               type="button"
-              onClick={() => {
-                setFeatures({ ...DEFAULT_ROOM_FEATURES });
-                setFeatureNotice('');
-              }}
+              onClick={handleResetDefaultFeatures}
               aria-pressed={isDefaultFeatures}
               className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
                 isDefaultFeatures
@@ -409,32 +442,33 @@ export function CreateRoomView({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {FEATURE_META.map((item) => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {FEATURE_CARDS.map((item) => {
               const Icon = item.icon;
-              const enabled = features[item.key];
+              const enabled =
+                item.key === 'tripPlanner' ? enableTripPlanner : features[item.key];
               return (
                 <button
                   key={item.key}
                   type="button"
                   aria-pressed={enabled}
-                  onClick={() => handleToggleFeature(item.key)}
-                  className={`min-h-[52px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] ${
+                  onClick={() => handleToggleFeatureCard(item.key)}
+                  className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
                     enabled
                       ? 'bg-white border-orange-500 text-slate-900'
                       : 'bg-slate-100/80 border-slate-200 text-slate-500 hover:bg-white'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold">
+                  <span className="inline-flex items-center gap-2.5 text-sm font-semibold min-w-0">
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
                         enabled ? 'text-orange-600' : 'text-slate-400'
                       }`}
                     />
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </span>
                   <span
-                    className={`text-[11px] font-semibold shrink-0 ${
+                    className={`text-xs font-semibold shrink-0 ${
                       enabled ? 'text-emerald-700' : 'text-slate-400'
                     }`}
                   >
@@ -451,7 +485,8 @@ export function CreateRoomView({
             </p>
           )}
 
-          {features.time && (
+          {/* Contextual Date & Duration Controls when Time Heatmap or Trip Planner is enabled */}
+          {(features.time || enableTripPlanner) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200">
               <div className="space-y-1">
                 <label htmlFor="start-date" className="block text-xs font-semibold text-slate-700">
@@ -465,29 +500,40 @@ export function CreateRoomView({
                     setStartDateIso(e.target.value);
                     if (errors.startDateIso) setErrors((prev) => ({ ...prev, startDateIso: '' }));
                   }}
-                  className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
+                  className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 font-mono tabular-nums"
                 />
+                {errors.startDateIso && (
+                  <p className="text-xs font-medium text-rose-600" role="alert">
+                    {errors.startDateIso}
+                  </p>
+                )}
               </div>
               <div className="space-y-1">
                 <label htmlFor="num-days" className="block text-xs font-semibold text-slate-700">
-                  Số ngày
+                  Thời lượng dự kiến
                 </label>
                 <select
                   id="num-days"
                   value={numDays}
-                  onChange={(e) => setNumDays(Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextDays = Number(e.target.value);
+                    setNumDays(nextDays);
+                    if (!plannerTouched) {
+                      setEnableTripPlanner(nextDays >= 2);
+                    }
+                  }}
                   className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
                 >
-                  {[2, 3, 4, 5, 6, 7].map((n) => (
+                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
                     <option key={n} value={n}>
-                      {n} ngày
+                      {n === 1 ? '1 ngày (trong ngày)' : `${n} ngày ${n - 1} đêm`}
                     </option>
                   ))}
                 </select>
               </div>
               <div className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-500">
                 <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>
+                <span className="truncate">
                   {previewDays.map((d) => `${d.shortWeekday} ${d.shortDate}`).join(' · ')}
                 </span>
               </div>

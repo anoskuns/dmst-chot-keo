@@ -20,12 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatAuthError, useAuth } from '../contexts/AuthContext';
-import { ProfileTabId, TripStatus, UserTrip } from '../types/room';
+import { PlannerTabId, ProfileTabId, TripStatus, UserTrip } from '../types/room';
 
 interface ProfileViewProps {
   initialTab?: ProfileTabId;
   onOpenAuthModal: (reason?: string) => void;
   onOpenTripRoom: (roomCode: string) => Promise<void>;
+  onOpenTripPlanner?: (roomCode: string, tab: PlannerTabId) => Promise<void>;
   onCreateRoom: () => void;
   onSignedOut: () => void;
 }
@@ -58,6 +59,7 @@ export function ProfileView({
   initialTab = 'trips',
   onOpenAuthModal,
   onOpenTripRoom,
+  onOpenTripPlanner,
   onCreateRoom,
   onSignedOut,
 }: ProfileViewProps) {
@@ -579,33 +581,57 @@ export function ProfileView({
                     </div>
 
                     {/* Actions */}
-                    <div className="px-4 pb-4 pt-2 border-t border-slate-100 flex items-center gap-2">
-                      {trip.status === 'upcoming' && (
+                    <div className="px-4 pb-4 pt-2 border-t border-slate-100 space-y-2">
+                      {trip.hasTripPlanner && trip.status !== 'cancelled' && onOpenTripPlanner && (
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              { id: 'itinerary', label: 'Lịch trình' },
+                              { id: 'packing', label: 'Hành trang' },
+                              { id: 'expenses', label: 'Chi phí' },
+                              { id: 'tasks', label: 'Phân công' },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => onOpenTripPlanner(trip.roomCode, tab.id)}
+                              className="min-h-[32px] px-1.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 text-[11px] font-semibold transition-colors whitespace-nowrap truncate"
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        {trip.status === 'upcoming' && (
+                          <button
+                            type="button"
+                            disabled={openingRoomCode === trip.roomCode}
+                            onClick={() => handleOpenRoom(trip.roomCode)}
+                            className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                          >
+                            {openingRoomCode === trip.roomCode ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <>
+                                <span>Vào kèo</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={openingRoomCode === trip.roomCode}
-                          onClick={() => handleOpenRoom(trip.roomCode)}
-                          className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                          onClick={() => setSelectedTrip(trip)}
+                          className={`${
+                            trip.status === 'upcoming' ? '' : 'flex-1'
+                          } min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap`}
                         >
-                          {openingRoomCode === trip.roomCode ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <>
-                              <span>Vào kèo</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </>
-                          )}
+                          Chi tiết
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTrip(trip)}
-                        className={`${
-                          trip.status === 'upcoming' ? '' : 'flex-1'
-                        } min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap`}
-                      >
-                        Chi tiết
-                      </button>
+                      </div>
                     </div>
                   </article>
                 );
@@ -957,6 +983,37 @@ export function ProfileView({
                 </span>
               </div>
             </div>
+
+            {selectedTrip.hasTripPlanner &&
+              selectedTrip.status !== 'cancelled' &&
+              onOpenTripPlanner && (
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-slate-700">Mở nhanh Trip Planner</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(
+                      [
+                        { id: 'itinerary', label: 'Lịch trình' },
+                        { id: 'packing', label: 'Hành trang' },
+                        { id: 'expenses', label: 'Chi phí' },
+                        { id: 'tasks', label: 'Phân công' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          const code = selectedTrip.roomCode;
+                          setSelectedTrip(null);
+                          void onOpenTripPlanner(code, tab.id);
+                        }}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-semibold transition-colors whitespace-nowrap"
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             {/* Status Updates */}
             {selectedTrip.status !== 'cancelled' && (

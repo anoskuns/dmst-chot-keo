@@ -92,7 +92,11 @@ interface AuthContextValue {
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   saveProfile: (patch: { displayName: string; photoURL: string; bio: string }) => Promise<void>;
-  syncRoomWithAccount: (room: RoomData, role?: TripRole) => Promise<void>;
+  syncRoomWithAccount: (
+    room: RoomData,
+    role?: TripRole,
+    syncScope?: 'all' | 'planner'
+  ) => Promise<void>;
   changeTripStatus: (tripId: string, status: TripStatus) => Promise<void>;
   removeTrip: (tripId: string) => Promise<void>;
   isFavorited: (itemType: 'room' | 'place', itemId: string) => boolean;
@@ -208,7 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const syncRoomWithAccount = useCallback(
-    async (room: RoomData, explicitRole?: TripRole) => {
+    async (room: RoomData, explicitRole?: TripRole, syncScope: 'all' | 'planner' = 'all') => {
       const currentUser = auth.currentUser;
       if (!currentUser || room.isDemo) return;
       try {
@@ -220,7 +224,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           (room.ownerId === currentUser.uid ? 'creator' : 'participant');
 
         await Promise.all([
-          saveSharedRoomToFirestore(room, currentUser.uid),
+          saveSharedRoomToFirestore(room, currentUser.uid, syncScope),
           upsertUserTripFromRoom(currentUser.uid, room, inferredRole),
         ]);
       } catch (err) {

@@ -1,18 +1,17 @@
 import {
   ArrowRight,
   CalendarDays,
-  Image as ImageIcon,
+  Map as MapIcon,
   MapPin,
   Plus,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
+import { BRAND_ASSETS } from '../constants/brandAssets';
 import { ModeSwitcher } from './ModeSwitcher';
 
 /**
- * HERO_IMAGE: Thay đường dẫn hoặc URL ảnh thật của bạn vào hằng số dưới đây
- * (ví dụ: '/images/hero-friends.jpg' hoặc URL ảnh nhóm bạn đi du lịch/vui chơi).
- * Tỷ lệ khuyến nghị: 4:3 (1200×900px) hoặc 5:4.
+ * HERO_IMAGE: Nếu muốn thay ảnh chụp nhóm thật, điền URL ảnh tại đây.
+ * Khi để trống, trang chủ sẽ hiển thị bộ minh họa chính thức của Chốt Kèo.
  */
 export const HERO_IMAGE = '';
 
@@ -46,12 +45,12 @@ export function HomeView({
               Chốt lịch, ngân sách & quán đi chơi trong một phòng
             </h1>
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-lg">
-              Không còn tin nhắn trôi dài. Cả nhóm chọn giờ rảnh, giữ kín mức chi riêng và quẹt tìm
-              địa điểm hợp gu trong vài phút.
+              Không còn tin nhắn trôi dài. Cả nhóm chọn giờ rảnh, giữ kín mức chi riêng, quẹt tìm
+              địa điểm hợp gu và lên lịch trình chi tiết trong vài phút.
             </p>
           </div>
 
-          {/* Primary Action Cluster (Tạo kèo mới + Tham gia kèo — NO Demo CTA here) */}
+          {/* Primary Action Cluster */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               type="button"
@@ -73,9 +72,9 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Right Column: Large Framed HERO_IMAGE Placeholder Slot */}
+        {/* Right Column: Clean Editorial Brand Showcase using Official Assets */}
         <div className="lg:col-span-6 flex">
-          <div className="relative w-full aspect-[4/3] lg:aspect-auto lg:min-h-[430px] rounded-[28px] overflow-hidden border border-slate-200 bg-slate-100 shadow-xs">
+          <div className="relative w-full aspect-[4/3] lg:aspect-auto lg:min-h-[420px] rounded-[28px] overflow-hidden border border-slate-200 bg-emerald-50/55 flex items-center justify-center p-6 sm:p-8">
             {HERO_IMAGE ? (
               <img
                 src={HERO_IMAGE}
@@ -84,27 +83,19 @@ export function HomeView({
                 className="w-full h-full object-cover"
               />
             ) : (
-              /* Clean architectural placeholder ready for user's own HERO_IMAGE asset */
-              <div
-                data-placeholder="HERO_IMAGE"
-                className="w-full h-full flex flex-col items-center justify-center p-8 text-center relative bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:22px_22px]"
-              >
-                <div className="max-w-xs space-y-3 bg-white/90 backdrop-blur-xs rounded-3xl border border-slate-200/90 px-6 py-7 shadow-xs">
-                  <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center">
-                    <ImageIcon className="w-6 h-6" aria-hidden="true" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs font-mono font-bold text-orange-600 tracking-wide">
-                      HERO_IMAGE
-                    </p>
-                    <p className="text-sm font-bold text-slate-900">
-                      Khu vực ảnh nhóm bạn đi chơi / du lịch
-                    </p>
-                    <p className="text-xs text-slate-500 font-mono tabular-nums">
-                      Tỷ lệ 4:3 · Khuyến nghị 1200×900px
-                    </p>
-                  </div>
-                </div>
+              <div className="relative w-full h-full flex items-center justify-center gap-2 sm:gap-4">
+                <img
+                  src={BRAND_ASSETS.mascotHero}
+                  alt="Nhân vật Chốt Kèo sẵn sàng lên kèo cùng nhóm bạn"
+                  referrerPolicy="no-referrer"
+                  className="h-64 sm:h-80 lg:h-[340px] w-auto object-contain drop-shadow-sm select-none"
+                />
+                <img
+                  src={BRAND_ASSETS.phoneVote}
+                  alt="Bình chọn và chốt lịch trực quan trên điện thoại"
+                  referrerPolicy="no-referrer"
+                  className="h-44 sm:h-56 lg:h-64 w-auto object-contain drop-shadow-sm select-none -ml-6 sm:-ml-4 mt-8"
+                />
               </div>
             )}
           </div>
@@ -136,9 +127,9 @@ export function HomeView({
 
         <div className="space-y-2.5">
           <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-800 flex items-center justify-center">
-            <Users className="w-5 h-5" aria-hidden="true" />
+            <MapIcon className="w-5 h-5" aria-hidden="true" />
           </div>
-          <h2 className="text-sm font-bold text-slate-900">04. Chốt & lưu lịch sử</h2>
+          <h2 className="text-sm font-bold text-slate-900">04. Lập lịch trình</h2>
         </div>
       </section>
     </main>

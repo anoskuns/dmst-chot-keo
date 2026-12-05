@@ -11,7 +11,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import authSideImage from '../assets/images/place_rooftop_q3_1796183349440.jpg';
+import { BRAND_ASSETS } from '../constants/brandAssets';
 import { formatAuthError, useAuth } from '../contexts/AuthContext';
 
 interface AuthModalProps {
@@ -21,8 +21,6 @@ interface AuthModalProps {
 }
 
 type AuthMode = 'login' | 'signup' | 'forgot';
-
-const AUTH_SIDE_IMAGE = authSideImage;
 
 export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) {
   const { signInWithGoogle, signInWithEmail, signUpWithEmail, sendPasswordReset } = useAuth();
@@ -150,28 +148,31 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
         className="w-full sm:max-w-[820px] max-h-[92vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl grid grid-cols-1 md:grid-cols-12"
       >
         {/* Left Visual Story Panel (Desktop) */}
-        <div className="hidden md:flex md:col-span-5 relative overflow-hidden bg-slate-900 text-white p-7 flex-col justify-between">
-          <img
-            src={AUTH_SIDE_IMAGE}
-            alt="Không gian tụ họp cuối tuần cùng hội bạn"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-75"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-slate-950/55" />
-
-          <div className="relative z-10 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-orange-600 text-white font-display font-extrabold text-sm inline-flex items-center justify-center shadow-sm">
-              CK
-            </span>
-            <span className="text-lg font-extrabold font-display tracking-tight">Chốt Kèo</span>
+        <div className="hidden md:flex md:col-span-5 relative overflow-hidden bg-emerald-950 text-white p-7 flex-col justify-between">
+          <div className="relative z-10">
+            <img
+              src={BRAND_ASSETS.logo}
+              alt="Chốt Kèo"
+              referrerPolicy="no-referrer"
+              className="h-11 w-auto object-contain"
+            />
           </div>
 
-          <div className="relative z-10 space-y-3">
-            <h3 className="text-2xl font-extrabold font-display leading-snug [text-wrap:balance]">
-              Lưu giữ mọi cuộc hẹn & địa điểm yêu thích cùng hội bạn
+          <div className="relative z-10 flex justify-center py-3">
+            <img
+              src={BRAND_ASSETS.mascotHero}
+              alt="Lên kèo cùng bạn bè trên Chốt Kèo"
+              referrerPolicy="no-referrer"
+              className="h-56 w-auto object-contain drop-shadow-md select-none"
+            />
+          </div>
+
+          <div className="relative z-10 space-y-2">
+            <h3 className="text-xl font-extrabold font-display leading-snug [text-wrap:balance]">
+              Lưu giữ mọi cuộc hẹn & lịch trình cùng hội bạn
             </h3>
-            <p className="text-xs text-white/80 leading-relaxed">
-              Đồng bộ lịch sử kèo đã tạo, kèo đã tham gia và danh sách quán tủ xuyên suốt mọi thiết bị.
+            <p className="text-xs text-emerald-100/85 leading-relaxed">
+              Đồng bộ lịch sử kèo, Trip Planner và danh sách quán yêu thích xuyên suốt mọi thiết bị.
             </p>
           </div>
         </div>
@@ -182,13 +183,13 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
 
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 md:hidden mb-2">
-                <span className="w-7 h-7 rounded-lg bg-orange-600 text-white font-display font-extrabold text-xs inline-flex items-center justify-center">
-                  CK
-                </span>
-                <span className="text-base font-extrabold font-display text-slate-900">
-                  Chốt Kèo
-                </span>
+              <div className="md:hidden mb-2">
+                <img
+                  src={BRAND_ASSETS.logo}
+                  alt="Chốt Kèo"
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-auto object-contain"
+                />
               </div>
               <h2
                 id="auth-modal-title"
