@@ -1,0 +1,293 @@
+import { useState } from 'react';
+import { ArrowRight, Check, Clock, Info, Lock, RotateCcw } from 'lucide-react';
+import { MemberRecord, RoomData } from '../../types/room';
+import {
+  TIME_PERIODS,
+  calculateTimeSummary,
+  makeSlotKey,
+} from '../../utils/calculations';
+
+interface TimeHeatmapStepProps {
+  room: RoomData;
+  currentMember: MemberRecord;
+  stepNumber: number;
+  nextStepLabel: string;
+  onToggleSlot: (slotKey: string) => void;
+  onSetSlots: (slotKeys: string[]) => void;
+  onNextStep: () => void;
+}
+
+export function TimeHeatmapStep({
+  room,
+  currentMember,
+  stepNumber,
+  nextStepLabel,
+  onToggleSlot,
+  onSetSlots,
+  onNextStep,
+}: TimeHeatmapStepProps) {
+  const timeSummary = calculateTimeSummary(room);
+  const [inspectedSlotKey, setInspectedSlotKey] = useState<string | null>(null);
+  const myCount = currentMember.availableSlots.length;
+
+  const getCellHeatClass = (count: number, total: number, isMine: boolean): string => {
+    const ratio = total > 0 ? count / total : 0;
+    if (isMine) {
+      if (ratio >= 0.75) {
+        return 'bg-emerald-700 text-white border-emerald-800 ring-2 ring-orange-500 ring-offset-1';
+      }
+      if (ratio >= 0.4) {
+        return 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-orange-500 ring-offset-1';
+      }
+      return 'bg-orange-600 text-white border-orange-700 ring-2 ring-orange-400 ring-offset-1';
+    }
+
+    if (count === 0) {
+      return 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50';
+    }
+    if (ratio >= 0.75) {
+      return 'bg-emerald-100 text-emerald-950 border-emerald-300 hover:bg-emerald-200/80';
+    }
+    if (ratio >= 0.4) {
+      return 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100/80';
+    }
+    return 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200/70';
+  };
+
+  const handleSelectAllEvenings = () => {
+    if (room.isLocked) return;
+    const eveningKeys = room.days.map((d) => makeSlotKey(d.dateIso, 'toi'));
+    const merged = Array.from(new Set([...currentMember.availableSlots, ...eveningKeys]));
+    onSetSlots(merged);
+  };
+
+  const handleClearMySlots = () => {
+    if (room.isLocked) return;
+    onSetSlots([]);
+  };
+
+  const inspectedStat = inspectedSlotKey ? timeSummary.slotStats[inspectedSlotKey] : null;
+
+  return (
+    <section className="space-y-6">
+      {/* Header & Progress */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1">
+          <p className="text-xs font-semibold text-orange-600">
+            Bước {stepNumber} · Chọn thời gian rảnh · {timeSummary.submittedCount}/
+            {timeSummary.totalMembers} đã phản hồi
+          </p>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+            Chọn giờ bạn rảnh
+          </h2>
+        </div>
+
+        {!room.isLocked && (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSelectAllEvenings}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              Chọn tất cả buổi tối
+            </button>
+            {myCount > 0 && (
+              <button
+                type="button"
+                onClick={handleClearMySlots}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-medium inline-flex items-center gap-1 hover:text-rose-700 hover:border-rose-200 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Xóa chọn</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {room.isLocked && (
+        <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3.5 flex items-center gap-2.5 text-sm text-slate-700">
+          <Lock className="w-4 h-4 text-slate-600 shrink-0" />
+          <span>Phòng đã khóa bình chọn.</span>
+        </div>
+      )}
+
+      {/* Heatmap Grid Card */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 space-y-5">
+        <div className="overflow-x-auto -mx-2 px-2 pb-1">
+          <div
+            className="grid gap-2 sm:gap-3"
+            style={{
+              gridTemplateColumns: `minmax(102px, 128px) repeat(${room.days.length}, minmax(74px, 1fr))`,
+            }}
+          >
+            {/* Corner Cell */}
+            <div className="flex items-end pb-2 text-xs font-semibold text-slate-500">
+              Khung giờ
+            </div>
+
+            {/* Day Column Headers */}
+            {room.days.map((day) => (
+              <div key={day.dateIso} className="text-center pb-2">
+                <p className="text-sm font-bold text-slate-900">{day.shortWeekday}</p>
+                <p className="text-xs font-mono text-slate-500 tabular-nums">{day.shortDate}</p>
+              </div>
+            ))}
+
+            {/* Period Rows */}
+            {TIME_PERIODS.map((period) => (
+              <div key={period.id} className="contents">
+                {/* Row label */}
+                <div className="flex flex-col justify-center pr-2 py-1">
+                  <span className="text-sm font-bold text-slate-900">{period.label}</span>
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {period.range}
+                  </span>
+                </div>
+
+                {/* Day Cells */}
+                {room.days.map((day) => {
+                  const key = makeSlotKey(day.dateIso, period.id);
+                  const stat = timeSummary.slotStats[key];
+                  const count = stat?.count || 0;
+                  const isMine = currentMember.availableSlots.includes(key);
+                  const isTop =
+                    timeSummary.maxCount > 0 &&
+                    count === timeSummary.maxCount &&
+                    timeSummary.status !== 'waiting';
+
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={room.isLocked}
+                      onClick={() => {
+                        setInspectedSlotKey(key);
+                        onToggleSlot(key);
+                      }}
+                      onMouseEnter={() => setInspectedSlotKey(key)}
+                      aria-pressed={isMine}
+                      aria-label={`${period.label} ${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
+                      className={`min-h-[68px] sm:min-h-[76px] rounded-2xl border p-2 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
+                        count,
+                        timeSummary.totalMembers,
+                        isMine
+                      )}`}
+                    >
+                      <span className="text-sm sm:text-base font-mono font-bold tabular-nums leading-none">
+                        {count}/{timeSummary.totalMembers}
+                      </span>
+                      <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
+                        {isMine ? (
+                          <>
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Rảnh</span>
+                          </>
+                        ) : isTop ? (
+                          <span>Đông nhất</span>
+                        ) : (
+                          <span className="opacity-75">Chọn</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Legend & Inspected Slot Info (Unboxed clean metadata) */}
+        <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3.5 h-3.5 rounded bg-white border border-slate-300 inline-block" />
+              0 người
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3.5 h-3.5 rounded bg-emerald-100 border border-emerald-300 inline-block" />
+              Nhiều người rảnh
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3.5 h-3.5 rounded bg-emerald-700 ring-2 ring-orange-500 inline-block" />
+              Bạn đã chọn ({myCount} buổi)
+            </span>
+          </div>
+
+          {inspectedStat && (
+            <p className="text-xs text-slate-700">
+              <span className="font-semibold">{inspectedStat.label}:</span>{' '}
+              {inspectedStat.count > 0
+                ? `${inspectedStat.voters.join(', ')} rảnh`
+                : 'Chưa có ai chọn khung giờ này'}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Live Group Time Synthesis */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-2">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <Clock className="w-4 h-4 text-orange-600 shrink-0" aria-hidden="true" />
+          <span>Tổng hợp thời gian hiện tại</span>
+        </div>
+
+        {timeSummary.status === 'waiting' && (
+          <div className="flex items-start gap-2 text-sm text-amber-800">
+            <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p>{timeSummary.waitingReason || 'Đang chờ thêm phản hồi từ các thành viên.'}</p>
+          </div>
+        )}
+
+        {timeSummary.status === 'winner' && timeSummary.topSlots[0] && (
+          <p className="text-sm text-slate-700">
+            Đang dẫn đầu:{' '}
+            <strong className="text-emerald-800">{timeSummary.topSlots[0].label}</strong> với{' '}
+            <strong className="font-mono tabular-nums">
+              {timeSummary.topSlots[0].count}/{timeSummary.totalMembers}
+            </strong>{' '}
+            người rảnh ({timeSummary.topSlots[0].voters.join(', ')}).
+          </p>
+        )}
+
+        {timeSummary.status === 'tie' && (
+          <div className="space-y-1.5 text-sm text-slate-700">
+            <p className="font-semibold text-amber-800">
+              Đồng hạng ({timeSummary.maxCount}/{timeSummary.totalMembers} người rảnh):
+            </p>
+            <ul className="space-y-1 pl-4 list-disc text-slate-700">
+              {timeSummary.topSlots.map((slot) => (
+                <li key={slot.slotKey}>
+                  <span className="font-semibold text-slate-900">{slot.label}</span> —{' '}
+                  {slot.voters.join(', ')}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* Step Footer CTA */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+        <p className="text-sm text-slate-600">
+          {myCount > 0 ? (
+            <>
+              Đã chọn <strong className="text-slate-900 tabular-nums">{myCount}</strong> khung giờ
+            </>
+          ) : (
+            'Chưa chọn khung giờ nào'
+          )}
+        </p>
+
+        <button
+          type="button"
+          onClick={onNextStep}
+          className="min-h-[48px] px-6 py-3 rounded-2xl bg-orange-600 text-white font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all whitespace-nowrap"
+        >
+          <span>Tiếp tục: {nextStepLabel}</span>
+          <ArrowRight className="w-5 h-5" />
+        </button>
+      </div>
+    </section>
+  );
+}

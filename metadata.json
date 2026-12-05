@@ -1,0 +1,6 @@
+{
+  "name": "Chốt Kèo",
+  "description": "Web app giúp nhóm bạn chốt thời gian rảnh, ngân sách riêng tư và địa điểm đi chơi nhanh gọn trong một phòng dùng chung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

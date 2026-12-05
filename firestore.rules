@@ -1,0 +1,255 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'photoURL', 'bio', 'authProvider', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'bio', 'authProvider', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.photoURL is string && data.photoURL.size() <= 600 &&
+        data.bio is string && data.bio.size() <= 300 &&
+        data.authProvider in ['google', 'password'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserTrip(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'roomCode', 'title', 'area', 'coverImage', 'activities',
+          'eventDate', 'memberNames', 'role', 'status',
+          'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'roomCode', 'title', 'area', 'coverImage', 'activities',
+          'eventDate', 'memberNames', 'role', 'status',
+          'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.roomCode is string && data.roomCode.size() >= 2 && data.roomCode.size() <= 32 && isValidId(data.roomCode) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.area is string && data.area.size() >= 1 && data.area.size() <= 120 &&
+        data.coverImage is string && data.coverImage.size() <= 600 &&
+        isValidStringList(data.activities, 6) &&
+        data.eventDate is string && data.eventDate.size() <= 100 &&
+        isValidStringList(data.memberNames, 20) &&
+        data.role in ['creator', 'participant'] &&
+        data.status in ['upcoming', 'completed', 'cancelled'] &&
+        data.confirmedSlotLabel is string && data.confirmedSlotLabel.size() <= 120 &&
+        data.confirmedPlaceName is string && data.confirmedPlaceName.size() <= 140 &&
+        data.confirmedBudgetSummary is string && data.confirmedBudgetSummary.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserFavorite(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'itemType', 'itemId', 'title', 'subtitle', 'area',
+          'imageUrl', 'googleMapsUrl', 'roomCode', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'itemType', 'itemId', 'title', 'subtitle', 'area',
+          'imageUrl', 'googleMapsUrl', 'roomCode', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.itemType in ['room', 'place'] &&
+        data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 && isValidId(data.itemId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.subtitle is string && data.subtitle.size() <= 180 &&
+        data.area is string && data.area.size() <= 120 &&
+        data.imageUrl is string && data.imageUrl.size() <= 600 &&
+        data.googleMapsUrl is string && data.googleMapsUrl.size() <= 600 &&
+        data.roomCode is string && data.roomCode.size() <= 32 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSharedRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'title', 'area', 'activity', 'activities',
+          'enableTimeStep', 'features', 'days', 'places', 'members',
+          'isLocked', 'isDemo', 'status', 'confirmedPlan', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'ownerId', 'title', 'area', 'activity', 'activities',
+          'enableTimeStep', 'features', 'days', 'places', 'members',
+          'isLocked', 'isDemo', 'status', 'confirmedPlan', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code == roomCode && data.code.size() >= 2 && data.code.size() <= 32 && isValidId(data.code) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.area is string && data.area.size() >= 1 && data.area.size() <= 120 &&
+        data.activity is string && data.activity.size() >= 1 && data.activity.size() <= 40 &&
+        isValidStringList(data.activities, 6) &&
+        data.enableTimeStep is bool &&
+        data.features is map &&
+        data.days is list && data.days.size() <= 14 &&
+        data.places is list && data.places.size() <= 16 &&
+        data.members is list && data.members.size() >= 1 && data.members.size() <= 25 &&
+        data.isLocked is bool &&
+        data.isDemo is bool &&
+        data.status in ['active', 'expired'] &&
+        (data.confirmedPlan == null || data.confirmedPlan is map) &&
+        data.createdAtIso is string && data.createdAtIso.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (Strict PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().authProvider == existing().authProvider &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'bio', 'email', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/trips/{tripId} ---
+      match /trips/{tripId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(tripId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(tripId) &&
+          isValidUserTrip(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(tripId) &&
+          isValidUserTrip(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().roomCode == existing().roomCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'cancelled' &&
+          parentUserExists(userId) &&
+          (
+            // Action 1: Sync trip details / member list / confirmed plan from room
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'area', 'coverImage', 'activities', 'eventDate', 'memberNames',
+              'status', 'confirmedSlotLabel', 'confirmedPlaceName', 'confirmedBudgetSummary', 'updatedAt'
+            ]) ||
+            // Action 2: Explicitly update trip status (upcoming -> completed / cancelled)
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tripId) && parentUserExists(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/favorites/{favId} ---
+      match /favorites/{favId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(favId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(favId) &&
+          isValidUserFavorite(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(favId) && parentUserExists(userId);
+      }
+    }
+
+    // --- Collection: /rooms/{roomCode} (Cross-session shared room persistence) ---
+    match /rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidId(roomCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(roomCode) &&
+        isValidSharedRoom(incoming(), roomCode) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(roomCode) &&
+        isValidSharedRoom(incoming(), roomCode) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtIso == existing().createdAtIso &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1 (Host/Owner): Can update lock state, confirmed plan, status, or members
+          (existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'members', 'isLocked', 'confirmedPlan', 'status', 'updatedAt'
+            ])) ||
+          // Tier 2 (Participant): Can join or submit votes/slots/budget while room is active & unlocked
+          (!existing().isLocked &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'members', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(roomCode) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

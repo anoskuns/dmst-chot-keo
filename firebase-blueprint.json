@@ -1,0 +1,312 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "password"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "bio", "authProvider", "createdAt", "updatedAt"]
+    },
+    "UserTrip": {
+      "title": "UserTrip",
+      "description": "A trip or hangout room created or joined by the user, persisted in their personal history.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "area": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "coverImage": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "activities": {
+          "type": "array",
+          "description": "Up to 6 activity labels"
+        },
+        "eventDate": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "memberNames": {
+          "type": "array",
+          "description": "Up to 20 participant nicknames"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["creator", "participant"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["upcoming", "completed", "cancelled"]
+        },
+        "confirmedSlotLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "confirmedPlaceName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "confirmedBudgetSummary": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "roomCode",
+        "title",
+        "area",
+        "coverImage",
+        "activities",
+        "eventDate",
+        "memberNames",
+        "role",
+        "status",
+        "confirmedSlotLabel",
+        "confirmedPlaceName",
+        "confirmedBudgetSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserFavorite": {
+      "title": "UserFavorite",
+      "description": "A trip or venue bookmarked as a favorite by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["room", "place"]
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "googleMapsUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "itemType", "itemId", "title", "subtitle", "area", "imageUrl", "googleMapsUrl", "roomCode", "createdAt"]
+    },
+    "SharedRoom": {
+      "title": "SharedRoom",
+      "description": "A collaborative Chot Keo room document persisted in Firestore for cross-session sync.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "area": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "activity": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "activities": {
+          "type": "array"
+        },
+        "enableTimeStep": {
+          "type": "boolean"
+        },
+        "features": {
+          "type": "object"
+        },
+        "days": {
+          "type": "array"
+        },
+        "places": {
+          "type": "array"
+        },
+        "members": {
+          "type": "array"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired"]
+        },
+        "confirmedPlan": {
+          "type": "object"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "title",
+        "area",
+        "activity",
+        "activities",
+        "enableTimeStep",
+        "features",
+        "days",
+        "places",
+        "members",
+        "isLocked",
+        "isDemo",
+        "status",
+        "createdAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-only user profile containing displayName, email (PII), photoURL, and bio."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": {
+        "$ref": "#/entities/UserTrip"
+      },
+      "description": "Owner-only trip history subcollection linked to the user's UID."
+    },
+    "/users/{userId}/favorites/{favId}": {
+      "schema": {
+        "$ref": "#/entities/UserFavorite"
+      },
+      "description": "Owner-only favorites subcollection storing saved rooms and venues."
+    },
+    "/rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/SharedRoom"
+      },
+      "description": "Shared room state accessed by exact room code for authenticated cross-session persistence."
+    }
+  }
+}

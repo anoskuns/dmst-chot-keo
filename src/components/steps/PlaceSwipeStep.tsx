@@ -1,0 +1,458 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Heart,
+  Image as ImageIcon,
+  Lock,
+  MapPin,
+  PlayCircle,
+  RotateCcw,
+  Shuffle,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  MemberRecord,
+  PlaceVoteValue,
+  RoomData,
+  SwipeCardStyle,
+} from '../../types/room';
+import {
+  calculateBudgetSummary,
+  calculatePlaceSummary,
+  formatPriceRange,
+} from '../../utils/calculations';
+import { PlaceImage } from '../PlaceImage';
+import { PlaceSwipeCard } from '../PlaceSwipeCard';
+
+interface PlaceSwipeStepProps {
+  room: RoomData;
+  currentMember: MemberRecord;
+  stepNumber: number;
+  prevStepLabel?: string;
+  onVotePlace: (placeId: string, vote: PlaceVoteValue) => void;
+  onClearPlaceVote: (placeId: string) => void;
+  onPrevStep?: () => void;
+  onNextStep: () => void;
+  onRequireAuth?: () => void;
+}
+
+function shuffleIds(ids: string[]): string[] {
+  const arr = [...ids];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function PlaceSwipeStep({
+  room,
+  currentMember,
+  stepNumber,
+  prevStepLabel,
+  onVotePlace,
+  onClearPlaceVote,
+  onPrevStep,
+  onNextStep,
+  onRequireAuth,
+}: PlaceSwipeStepProps) {
+  const { user, isFavorited, toggleFavorite } = useAuth();
+  const [cardStyle, setCardStyle] = useState<SwipeCardStyle>('static');
+  const [historyIds, setHistoryIds] = useState<string[]>([]);
+  const [reviewPlaceId, setReviewPlaceId] = useState<string | null>(null);
+  const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
+  const [deckOrder, setDeckOrder] = useState<string[]>(() =>
+    shuffleIds(room.places.map((p) => p.id))
+  );
+
+  useEffect(() => {
+    setDeckOrder(shuffleIds(room.places.map((p) => p.id)));
+    setReviewPlaceId(null);
+    setHistoryIds([]);
+    setExitDirection(null);
+  }, [room.code]);
+
+  const budgetSummary = calculateBudgetSummary(room);
+  const placeSummary = calculatePlaceSummary(room, budgetSummary);
+
+  const orderedPlaces = useMemo(() => {
+    const map = new Map(room.places.map((p) => [p.id, p]));
+    const list = deckOrder
+      .map((id) => map.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+    for (const p of room.places) {
+      if (!deckOrder.includes(p.id)) list.push(p);
+    }
+    return list;
+  }, [room.places, deckOrder]);
+
+  const totalPlaces = orderedPlaces.length;
+  const votedPlaces = orderedPlaces.filter((p) => Boolean(currentMember.placeVotes[p.id]));
+  const unvotedPlaces = orderedPlaces.filter((p) => !currentMember.placeVotes[p.id]);
+  const votedCount = votedPlaces.length;
+
+  const activePlace = reviewPlaceId
+    ? orderedPlaces.find((p) => p.id === reviewPlaceId) || unvotedPlaces[0] || null
+    : unvotedPlaces[0] || null;
+
+  const upcomingStack = unvotedPlaces
+    .filter((p) => p.id !== activePlace?.id)
+    .slice(0, 2);
+
+  const activePlaceStat = activePlace
+    ? placeSummary.ranked.find((r) => r.place.id === activePlace.id)
+    : null;
+
+  const handleCardVote = (placeId: string, vote: PlaceVoteValue) => {
+    if (room.isLocked) return;
+    setExitDirection(vote);
+    onVotePlace(placeId, vote);
+    setHistoryIds((prev) => [...prev.filter((id) => id !== placeId), placeId]);
+    if (reviewPlaceId === placeId) {
+      setReviewPlaceId(null);
+    }
+  };
+
+  const handleUndo = () => {
+    if (room.isLocked || historyIds.length === 0) return;
+    const lastId = historyIds[historyIds.length - 1];
+    setExitDirection(null);
+    setHistoryIds((prev) => prev.slice(0, -1));
+    onClearPlaceVote(lastId);
+    setReviewPlaceId(lastId);
+  };
+
+  const handleReshuffleRemaining = () => {
+    setExitDirection(null);
+    setDeckOrder((prev) => {
+      const voted = prev.filter((id) => Boolean(currentMember.placeVotes[id]));
+      const unvoted = shuffleIds(prev.filter((id) => !currentMember.placeVotes[id]));
+      return [...voted, ...unvoted];
+    });
+    setReviewPlaceId(null);
+  };
+
+  // Smooth keyboard swiping on desktop
+  useEffect(() => {
+    if (room.isLocked || !activePlace) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleCardVote(activePlace.id, 'like');
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleCardVote(activePlace.id, 'skip');
+      } else if ((e.key === 'z' || e.key === 'Z') && historyIds.length > 0) {
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activePlace, room.isLocked, historyIds.length]);
+
+  return (
+    <section className="space-y-6">
+      {/* Header + Mode Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold text-orange-600 tabular-nums">
+            Bước {stepNumber} · {votedCount}/{totalPlaces} địa điểm
+          </p>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">
+            Quẹt chọn địa điểm
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="Kiểu thẻ địa điểm"
+            className="inline-flex items-center p-1 bg-slate-200/75 rounded-xl"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cardStyle === 'static'}
+              onClick={() => setCardStyle('static')}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                cardStyle === 'static'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ImageIcon className="w-4 h-4" />
+              <span>Thẻ ảnh</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cardStyle === 'video'}
+              onClick={() => setCardStyle('video')}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                cardStyle === 'video'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <PlayCircle className="w-4 h-4" />
+              <span>Video review</span>
+            </button>
+          </div>
+
+          {!room.isLocked && activePlace && (
+            <button
+              type="button"
+              onClick={handleReshuffleRemaining}
+              className="min-h-[42px] px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+              <span>Xáo thẻ</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {room.isLocked && (
+        <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3.5 flex items-center gap-2.5 text-sm text-slate-700">
+          <Lock className="w-4 h-4 text-slate-600 shrink-0" />
+          <span>Bình chọn đã khóa.</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Left: True Layered Stacked Swipe Deck */}
+        <div className="lg:col-span-7 max-w-[430px] w-full mx-auto lg:mx-0 space-y-5">
+          {/* Smooth Slim Progress Track */}
+          <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+            <div
+              className="h-full bg-orange-600 rounded-full transition-all duration-300 ease-out"
+              style={{
+                width: `${totalPlaces > 0 ? Math.round((votedCount / totalPlaces) * 100) : 0}%`,
+              }}
+            />
+          </div>
+
+          {activePlace ? (
+            <div className="space-y-6">
+              {/* Layered Card Stack Container */}
+              <div className="relative pt-1 pb-5">
+                {/* Depth cards peeking cleanly underneath */}
+                {upcomingStack
+                  .slice()
+                  .reverse()
+                  .map((peekPlace, revIdx) => {
+                    const depth = upcomingStack.length - revIdx;
+                    return (
+                      <div
+                        key={peekPlace.id}
+                        aria-hidden="true"
+                        style={{
+                          transform: `translateY(${depth * 11}px) scale(${1 - depth * 0.045})`,
+                          opacity: depth === 1 ? 0.85 : 0.45,
+                        }}
+                        className="pointer-events-none absolute inset-x-0 top-1 bottom-5 rounded-[28px] overflow-hidden bg-slate-900 border border-slate-200/70 shadow-md transition-all duration-300"
+                      >
+                        <PlaceImage place={peekPlace} className="w-full h-full opacity-80" />
+                        <div className="absolute inset-0 bg-slate-950/35" />
+                      </div>
+                    );
+                  })}
+
+                {/* Active Interactive Card */}
+                <div className="relative z-10">
+                  <AnimatePresence mode="wait" custom={exitDirection}>
+                    <PlaceSwipeCard
+                      key={`${activePlace.id}-${cardStyle}`}
+                      place={activePlace}
+                      cardStyle={cardStyle}
+                      likes={activePlaceStat?.likes ?? 0}
+                      budgetFit={activePlaceStat?.budgetFit ?? 'unknown'}
+                      currentVote={currentMember.placeVotes[activePlace.id]}
+                      isLocked={room.isLocked}
+                      isBookmarked={Boolean(user && isFavorited('place', activePlace.id))}
+                      onToggleBookmark={() => {
+                        if (!user) {
+                          onRequireAuth?.();
+                          return;
+                        }
+                        toggleFavorite({
+                          itemType: 'place',
+                          itemId: activePlace.id,
+                          title: activePlace.name,
+                          subtitle: formatPriceRange(activePlace.priceMin, activePlace.priceMax),
+                          area: activePlace.area,
+                          imageUrl: activePlace.imageUrl,
+                          googleMapsUrl: activePlace.googleMapsUrl,
+                          roomCode: room.isDemo ? '' : room.code,
+                        });
+                      }}
+                      onVote={(vote) => handleCardVote(activePlace.id, vote)}
+                    />
+                  </AnimatePresence>
+                </div>
+              </div>
+
+              {/* Sculpted Tactile Action Dock */}
+              <div className="flex items-center justify-center gap-4 pt-1">
+                <button
+                  type="button"
+                  disabled={room.isLocked}
+                  onClick={() => handleCardVote(activePlace.id, 'skip')}
+                  aria-label="Bỏ qua địa điểm này"
+                  className="w-16 h-16 rounded-full bg-white border border-slate-200 text-rose-600 shadow-md hover:shadow-lg hover:border-rose-300 hover:bg-rose-50 hover:scale-105 active:scale-95 disabled:opacity-40 inline-flex items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <X className="w-7 h-7 stroke-[2.5]" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={room.isLocked || historyIds.length === 0}
+                  onClick={handleUndo}
+                  aria-label="Hoàn tác lượt quẹt gần nhất"
+                  className="w-12 h-12 rounded-full bg-white border border-slate-200 text-slate-600 shadow-sm hover:bg-slate-100 hover:text-slate-900 hover:scale-105 active:scale-95 disabled:opacity-35 inline-flex items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={room.isLocked}
+                  onClick={() => handleCardVote(activePlace.id, 'like')}
+                  aria-label="Thích địa điểm này"
+                  className="w-16 h-16 rounded-full bg-orange-600 text-white shadow-lg shadow-orange-600/25 hover:bg-orange-700 hover:scale-105 active:scale-95 disabled:opacity-40 inline-flex items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2"
+                >
+                  <Heart className="w-7 h-7 fill-white" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                <Check className="w-6 h-6" />
+              </div>
+              <h3 className="text-xl font-bold text-slate-900 font-display">
+                Đã quẹt xong {totalPlaces} quán
+              </h3>
+              <button
+                type="button"
+                onClick={onNextStep}
+                className="min-h-[48px] px-6 py-3 rounded-2xl bg-orange-600 text-white font-semibold text-base inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all"
+              >
+                <span>Xem kết quả</span>
+                <ArrowRight className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Spoiler-Free "Lựa chọn của bạn" */}
+        <aside className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">Lựa chọn của bạn</h3>
+            <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
+              {votedCount}/{totalPlaces}
+            </span>
+          </div>
+
+          {votedPlaces.length === 0 ? (
+            <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-7 text-center text-sm text-slate-500">
+              Chưa chọn quán nào
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {votedPlaces.map((place) => {
+                const vote = currentMember.placeVotes[place.id];
+                const isLike = vote === 'like';
+                return (
+                  <motion.div
+                    layout
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    key={place.id}
+                    className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setReviewPlaceId(place.id)}
+                      className="min-w-0 text-left flex-1 flex items-center gap-3 group"
+                    >
+                      <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                        <PlaceImage place={place} className="w-full h-full" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate group-hover:text-orange-600 transition-colors">
+                          {place.name}
+                        </p>
+                        <p className="text-xs font-mono text-slate-500 tabular-nums">
+                          {formatPriceRange(place.priceMin, place.priceMax)}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={place.googleMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Maps ${place.name}`}
+                        className="min-w-[36px] min-h-[36px] rounded-lg text-slate-500 hover:text-orange-600 hover:bg-orange-50 inline-flex items-center justify-center transition-colors"
+                      >
+                        <MapPin className="w-4 h-4" />
+                      </a>
+
+                      <button
+                        type="button"
+                        disabled={room.isLocked}
+                        onClick={() => onVotePlace(place.id, isLike ? 'skip' : 'like')}
+                        className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
+                          isLike
+                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isLike ? 'Thích' : 'Bỏ qua'}
+                      </button>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Footer Navigation */}
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 pt-2">
+        {onPrevStep && prevStepLabel ? (
+          <button
+            type="button"
+            onClick={onPrevStep}
+            className="min-h-[48px] px-5 py-3 rounded-2xl bg-white border border-slate-300 text-slate-700 font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-slate-50 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{prevStepLabel}</span>
+          </button>
+        ) : (
+          <div />
+        )}
+
+        <button
+          type="button"
+          onClick={onNextStep}
+          className="min-h-[48px] px-6 py-3 rounded-2xl bg-slate-900 text-white font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 hover:bg-slate-800 active:scale-[0.98] transition-all whitespace-nowrap"
+        >
+          <span>Kết quả</span>
+          <ArrowRight className="w-5 h-5" />
+        </button>
+      </div>
+    </section>
+  );
+}
