@@ -347,8 +347,10 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
 
   // Extract departure date from confirmed slot if available, else first room day
   let departureDateIso = room.days[0]?.dateIso || '2026-12-04';
-  if (room.confirmedPlan?.slotKey) {
-    const [slotDate] = room.confirmedPlan.slotKey.split('_');
+  const primarySlotKey =
+    room.confirmedPlan?.selectedSlots?.[0]?.slotKey || room.confirmedPlan?.slotKey;
+  if (primarySlotKey) {
+    const [slotDate] = primarySlotKey.split('_');
     if (/^\d{4}-\d{2}-\d{2}$/.test(slotDate)) {
       departureDateIso = slotDate;
     }
@@ -356,6 +358,15 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
 
   const numDays = Math.max(1, Math.min(14, room.days.length || 2));
   const host = room.members.find((m) => m.isHost);
+
+  const confirmedPlaceIds = new Set<string>();
+  if (room.confirmedPlan?.selectedPlaces?.length) {
+    for (const p of room.confirmedPlan.selectedPlaces.slice(0, 2)) {
+      if (p.id) confirmedPlaceIds.add(p.id);
+    }
+  } else if (room.confirmedPlan?.placeId) {
+    confirmedPlaceIds.add(room.confirmedPlan.placeId);
+  }
 
   // Build place pool sorted by likes descending; likes ONLY rank priority (do NOT auto-schedule!)
   const placePool: PlannerPlaceEntry[] = placeSummary.ranked.map((item) => ({
@@ -370,10 +381,8 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
     likesCount: item.likes,
     googleMapsUrl: item.place.googleMapsUrl || buildGoogleMapsSearchUrl(item.place.name, room.area),
     imageUrl: item.place.imageUrl,
-    // Pre-mark only the confirmed primary place as selected (host can toggle freely)
-    selectedForTrip: Boolean(
-      room.confirmedPlan?.placeId && room.confirmedPlan.placeId === item.place.id
-    ),
+    // Pre-mark the 1–2 locked venues as selected (host can toggle freely)
+    selectedForTrip: confirmedPlaceIds.has(item.place.id),
   }));
 
   const inheritedPerPersonBudgetVnd =

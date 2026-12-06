@@ -67,11 +67,27 @@ export interface MemberRecord {
   placeVotes: Record<string, PlaceVoteValue>;
 }
 
+export interface ConfirmedPlaceChoice {
+  id: string;
+  name: string;
+  area?: string;
+  googleMapsUrl?: string;
+}
+
+export interface ConfirmedSlotChoice {
+  slotKey: string;
+  label: string;
+}
+
 export interface ConfirmedPlan {
   slotKey: string | null;
   slotLabel: string | null;
   placeId: string | null;
   placeName: string | null;
+  /** 1 to 2 locked venue choices (host actively picks 1 or 2) */
+  selectedPlaces?: ConfirmedPlaceChoice[];
+  /** 1 to 2 locked time slots (used when time is enabled) */
+  selectedSlots?: ConfirmedSlotChoice[];
   budgetSummary: string | null;
   confirmedAt: string;
   confirmedBy: string;

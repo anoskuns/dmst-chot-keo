@@ -401,6 +401,32 @@ export function getMemberCompletionCount(room: RoomData): {
   return { completedMembers, totalMembers };
 }
 
+export function getConfirmedPlaces(
+  plan: RoomData['confirmedPlan']
+): Array<{ id: string; name: string; area?: string; googleMapsUrl?: string }> {
+  if (!plan) return [];
+  if (Array.isArray(plan.selectedPlaces) && plan.selectedPlaces.length > 0) {
+    return plan.selectedPlaces.slice(0, 2);
+  }
+  if (plan.placeId && plan.placeName) {
+    return [{ id: plan.placeId, name: plan.placeName }];
+  }
+  return [];
+}
+
+export function getConfirmedSlots(
+  plan: RoomData['confirmedPlan']
+): Array<{ slotKey: string; label: string }> {
+  if (!plan) return [];
+  if (Array.isArray(plan.selectedSlots) && plan.selectedSlots.length > 0) {
+    return plan.selectedSlots.slice(0, 2);
+  }
+  if (plan.slotKey && plan.slotLabel) {
+    return [{ slotKey: plan.slotKey, label: plan.slotLabel }];
+  }
+  return [];
+}
+
 export function buildShareSummaryText(
   room: RoomData,
   timeSummary: TimeSummary,
@@ -409,10 +435,14 @@ export function buildShareSummaryText(
 ): string {
   // Only include enabled modules in the shareable summary string
   const parts: string[] = [`Kèo: ${room.title} (${room.area})`];
+  const confirmedSlots = getConfirmedSlots(room.confirmedPlan);
+  const confirmedPlaces = getConfirmedPlaces(room.confirmedPlan);
 
   if (room.features.time) {
     let timeText = 'Chưa chốt (chờ thêm phản hồi)';
-    if (room.confirmedPlan?.slotLabel) {
+    if (confirmedSlots.length > 0) {
+      timeText = confirmedSlots.map((s) => s.label).join(' & ');
+    } else if (room.confirmedPlan?.slotLabel) {
       timeText = room.confirmedPlan.slotLabel;
     } else if (timeSummary.status === 'winner' && timeSummary.topSlots[0]) {
       timeText = `${timeSummary.topSlots[0].label} (${timeSummary.topSlots[0].count}/${timeSummary.totalMembers} rảnh)`;
@@ -432,7 +462,9 @@ export function buildShareSummaryText(
 
   if (room.features.places) {
     let placeText = 'Chưa có lượt bình chọn';
-    if (room.confirmedPlan?.placeName) {
+    if (confirmedPlaces.length > 0) {
+      placeText = `${confirmedPlaces.map((p) => p.name).join(' & ')} (Đã chốt ${confirmedPlaces.length} kèo)`;
+    } else if (room.confirmedPlan?.placeName) {
       placeText = `${room.confirmedPlan.placeName} (Đã xác nhận)`;
     } else if (placeSummary.status === 'winner' && placeSummary.leaders[0]) {
       placeText = `${placeSummary.leaders[0].place.name} (${placeSummary.leaders[0].likes} lượt thích)`;
@@ -441,7 +473,7 @@ export function buildShareSummaryText(
         .map((l) => l.place.name)
         .join(' & ')} (${placeSummary.topLikes} lượt thích)`;
     }
-    parts.push(`Địa điểm đang dẫn: ${placeText}`);
+    parts.push(`Địa điểm: ${placeText}`);
   }
 
   return parts.join(' | ');

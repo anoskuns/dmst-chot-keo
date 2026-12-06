@@ -231,8 +231,10 @@ export async function upsertUserTripFromRoom(
   const path = `users/${uid}/trips/${tripId}`;
   const ref = doc(db, 'users', uid, 'trips', tripId);
 
+  const primaryPlaceId =
+    room.confirmedPlan?.selectedPlaces?.[0]?.id || room.confirmedPlan?.placeId;
   const coverImage =
-    room.places.find((p) => p.id === room.confirmedPlan?.placeId)?.imageUrl ||
+    room.places.find((p) => p.id === primaryPlaceId)?.imageUrl ||
     room.places[0]?.imageUrl ||
     '';
 
@@ -243,8 +245,20 @@ export async function upsertUserTripFromRoom(
     .filter(Boolean);
 
   const eventDate = buildEventDateLabel(room);
-  const confirmedSlotLabel = clampString(room.confirmedPlan?.slotLabel, 120, '');
-  const confirmedPlaceName = clampString(room.confirmedPlan?.placeName, 140, '');
+  const confirmedSlotLabel = clampString(
+    room.confirmedPlan?.selectedSlots?.length
+      ? room.confirmedPlan.selectedSlots.map((s) => s.label).join(' & ')
+      : room.confirmedPlan?.slotLabel,
+    120,
+    ''
+  );
+  const confirmedPlaceName = clampString(
+    room.confirmedPlan?.selectedPlaces?.length
+      ? room.confirmedPlan.selectedPlaces.map((p) => p.name).join(' & ')
+      : room.confirmedPlan?.placeName,
+    140,
+    ''
+  );
   const confirmedBudgetSummary = clampString(room.confirmedPlan?.budgetSummary, 80, '');
   const hasTripPlanner = Boolean(room.enableTripPlanner);
 
@@ -467,6 +481,9 @@ export async function saveSharedRoomToFirestore(
   const path = `rooms/${code}`;
   const ref = doc(db, 'rooms', code);
   const safeTripPlanner = sanitizeTripPlannerForFirestore(room.tripPlanner);
+  const safeConfirmedPlan = room.confirmedPlan
+    ? (JSON.parse(JSON.stringify(room.confirmedPlan)) as RoomData['confirmedPlan'])
+    : null;
 
   try {
     const snap = await getDoc(ref);
@@ -483,7 +500,7 @@ export async function saveSharedRoomToFirestore(
           await updateDoc(ref, {
             members: room.members.slice(0, 25),
             isLocked: Boolean(room.isLocked),
-            confirmedPlan: room.confirmedPlan ?? null,
+            confirmedPlan: safeConfirmedPlan,
             status: room.status === 'expired' ? 'expired' : 'active',
             tripPlanner: safeTripPlanner,
             updatedAt: serverTimestamp(),
@@ -523,7 +540,7 @@ export async function saveSharedRoomToFirestore(
         isLocked: Boolean(room.isLocked),
         isDemo: false,
         status: room.status === 'expired' ? 'expired' : 'active',
-        confirmedPlan: room.confirmedPlan ?? null,
+        confirmedPlan: safeConfirmedPlan,
         tripPlanner: safeTripPlanner,
         createdAtIso: clampString(room.createdAt, 64, new Date().toISOString()),
         createdAt: serverTimestamp(),

@@ -1,22 +1,32 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Heart,
   Lock,
   Map as MapIcon,
   MapPin,
+  Share2,
   ShieldCheck,
   Unlock,
   Users,
 } from 'lucide-react';
 import { BRAND_ASSETS } from '../../constants/brandAssets';
-import { ConfirmedPlan, MemberRecord, RoomData, RoomStepId } from '../../types/room';
+import {
+  ConfirmedPlaceChoice,
+  ConfirmedPlan,
+  ConfirmedSlotChoice,
+  MemberRecord,
+  RoomData,
+  RoomStepId,
+} from '../../types/room';
 import {
   buildInviteLink,
   buildShareSummaryText,
@@ -26,9 +36,13 @@ import {
   copyToClipboard,
   formatPriceRange,
   formatRoomActivities,
+  getConfirmedPlaces,
+  getConfirmedSlots,
   getMemberCompletionCount,
 } from '../../utils/calculations';
 import { PlaceImage } from '../PlaceImage';
+
+const MAX_LOCK_CHOICES = 2;
 
 interface ResultsDashboardStepProps {
   room: RoomData;
@@ -54,7 +68,6 @@ export function ResultsDashboardStep({
   onStartTripPlanner,
 }: ResultsDashboardStepProps) {
   const { time: showTime, budget: showBudget, places: showPlaces } = room.features;
-  const activeFeatureCount = Number(showTime) + Number(showBudget) + Number(showPlaces);
 
   const timeSummary = useMemo(() => calculateTimeSummary(room), [room]);
   const budgetSummary = useMemo(() => calculateBudgetSummary(room), [room]);
@@ -72,75 +85,293 @@ export function ResultsDashboardStep({
     [room, timeSummary, budgetSummary, placeSummary]
   );
 
-  const defaultSlotKey = showTime ? timeSummary.topSlots[0]?.slotKey || null : null;
-  const defaultPlaceId = showPlaces
-    ? placeSummary.leaders[0]?.place.id || room.places[0]?.id || null
-    : null;
+  // All ranked time slots (sorted by highest availability) so host can choose cleanly
+  const rankedSlots = useMemo(() => {
+    if (!showTime) return [];
+    const list = Object.values(timeSummary.slotStats).filter((s) => s.count > 0);
+    if (list.length > 0) {
+      return list.sort((a, b) => b.count - a.count);
+    }
+    return Object.values(timeSummary.slotStats).slice(0, 6);
+  }, [showTime, timeSummary.slotStats]);
 
-  const [selectedConfirmSlot, setSelectedConfirmSlot] = useState<string | null>(defaultSlotKey);
-  const [selectedConfirmPlace, setSelectedConfirmPlace] = useState<string | null>(defaultPlaceId);
+  const defaultPlaceId = showPlaces
+    ? placeSummary.leaders[0]?.place.id || placeSummary.ranked[0]?.place.id || null
+    : null;
+  const defaultSlotKey = showTime ? rankedSlots[0]?.slotKey || null : null;
+
+  // Selection state: supports 1 to 2 locked places (when places enabled) OR 1 to 2 time slots (when places disabled & time enabled)
+  const [selectedPlaceIds, setSelectedPlaceIds] = useState<string[]>(() => {
+    const existing = getConfirmedPlaces(room.confirmedPlan).map((p) => p.id);
+    if (existing.length > 0) return existing.slice(0, MAX_LOCK_CHOICES);
+    return defaultPlaceId ? [defaultPlaceId] : [];
+  });
+
+  const [selectedSlotKeys, setSelectedSlotKeys] = useState<string[]>(() => {
+    const existing = getConfirmedSlots(room.confirmedPlan).map((s) => s.slotKey);
+    if (existing.length > 0) return existing.slice(0, MAX_LOCK_CHOICES);
+    return defaultSlotKey ? [defaultSlotKey] : [];
+  });
+
+  const [selectionHint, setSelectionHint] = useState<string>('');
+  const [justLockedToast, setJustLockedToast] = useState<boolean>(false);
+  const [showSecondaryDetails, setShowSecondaryDetails] = useState<boolean>(false);
+  const [showPostConfirmDetails, setShowPostConfirmDetails] = useState<boolean>(false);
   const [copyFeedback, setCopyFeedback] = useState<{
     target: 'summary' | 'link';
     ok: boolean;
     message: string;
   } | null>(null);
 
-  const effectiveSlotKey =
-    showTime && selectedConfirmSlot && timeSummary.slotStats[selectedConfirmSlot]
-      ? selectedConfirmSlot
-      : defaultSlotKey;
-  const effectivePlaceId =
-    showPlaces && selectedConfirmPlace && room.places.some((p) => p.id === selectedConfirmPlace)
-      ? selectedConfirmPlace
-      : defaultPlaceId;
+  const confirmedSectionRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollAfterConfirmRef = useRef<boolean>(false);
+  const prevRoomCodeRef = useRef<string>(room.code);
+
+  // Reset local draft selections when switching to another room
+  useEffect(() => {
+    if (prevRoomCodeRef.current !== room.code) {
+      prevRoomCodeRef.current = room.code;
+      const existingPlaces = getConfirmedPlaces(room.confirmedPlan).map((p) => p.id);
+      setSelectedPlaceIds(
+        existingPlaces.length > 0
+          ? existingPlaces.slice(0, MAX_LOCK_CHOICES)
+          : defaultPlaceId
+            ? [defaultPlaceId]
+            : []
+      );
+      const existingSlots = getConfirmedSlots(room.confirmedPlan).map((s) => s.slotKey);
+      setSelectedSlotKeys(
+        existingSlots.length > 0
+          ? existingSlots.slice(0, MAX_LOCK_CHOICES)
+          : defaultSlotKey
+            ? [defaultSlotKey]
+            : []
+      );
+      setSelectionHint('');
+      setJustLockedToast(false);
+    }
+  }, [room.code, room.confirmedPlan, defaultPlaceId, defaultSlotKey]);
+
+  // Keep selected IDs valid if room places or slots update dynamically
+  const validSelectedPlaceIds = useMemo(() => {
+    if (!showPlaces) return [];
+    const validIds = new Set(room.places.map((p) => p.id));
+    return selectedPlaceIds.filter((id) => validIds.has(id)).slice(0, MAX_LOCK_CHOICES);
+  }, [showPlaces, room.places, selectedPlaceIds]);
+
+  const validSelectedSlotKeys = useMemo(() => {
+    if (!showTime) return [];
+    return selectedSlotKeys
+      .filter((k) => Boolean(timeSummary.slotStats[k]))
+      .slice(0, MAX_LOCK_CHOICES);
+  }, [showTime, selectedSlotKeys, timeSummary.slotStats]);
+
+  // Auto smooth-scroll to the Confirmed Result + Next Action area right after locking succeeds
+  useEffect(() => {
+    if (!room.confirmedPlan || !pendingScrollAfterConfirmRef.current) return;
+    pendingScrollAfterConfirmRef.current = false;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const target = confirmedSectionRef.current;
+        if (target) {
+          const rect = target.getBoundingClientRect();
+          const stickyHeaderOffset = 76;
+          const destinationY = Math.max(0, window.scrollY + rect.top - stickyHeaderOffset);
+          window.scrollTo({
+            top: destinationY,
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          });
+        } else {
+          window.scrollTo({
+            top: 0,
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          });
+        }
+      });
+    });
+
+    const timer = window.setTimeout(() => setJustLockedToast(false), 4500);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [room.confirmedPlan]);
+
+  // Clear temporary hint gently
+  useEffect(() => {
+    if (!selectionHint) return;
+    const id = window.setTimeout(() => setSelectionHint(''), 3200);
+    return () => window.clearTimeout(id);
+  }, [selectionHint]);
 
   const hostMember = room.members.find((m) => m.isHost);
   const isFullTeamDone = totalMembers >= 2 && completedMembers === totalMembers;
 
-  // Pending checklist strictly for enabled features
-  const pendingActions: Array<{ label: string; step: RoomStepId }> = [];
-  if (showTime) {
-    if (currentMember.availableSlots.length === 0) {
-      pendingActions.push({
-        label: 'Bạn chưa chọn khung giờ rảnh.',
-        step: 'time',
-      });
-    } else if (timeSummary.status === 'waiting') {
-      pendingActions.push({
-        label: timeSummary.waitingReason || 'Cần thêm phản hồi ở bước Thời gian.',
-        step: 'time',
-      });
+  // Compact pending check strictly for the current member
+  const myPendingStep: { label: string; step: RoomStepId } | null = useMemo(() => {
+    if (showTime && currentMember.availableSlots.length === 0) {
+      return { label: 'Bạn chưa chọn khung giờ rảnh', step: 'time' };
     }
-  }
-
-  if (showBudget) {
-    if (currentMember.privateBudgetVnd === null) {
-      pendingActions.push({
-        label: 'Bạn chưa nhập ngân sách riêng tư.',
-        step: 'budget',
-      });
-    } else if (budgetSummary.submittedCount < budgetSummary.totalMembers) {
-      pendingActions.push({
-        label: `Còn ${budgetSummary.totalMembers - budgetSummary.submittedCount} thành viên chưa gửi ngân sách.`,
-        step: 'budget',
-      });
+    if (showBudget && currentMember.privateBudgetVnd === null) {
+      return { label: 'Bạn chưa gửi ngân sách riêng', step: 'budget' };
     }
-  }
-
-  if (showPlaces) {
-    const myVotedPlacesCount = Object.keys(currentMember.placeVotes).length;
-    if (myVotedPlacesCount < room.places.length) {
-      pendingActions.push({
-        label: `Bạn mới bình chọn ${myVotedPlacesCount}/${room.places.length} địa điểm.`,
+    if (showPlaces && Object.keys(currentMember.placeVotes).length < room.places.length) {
+      return {
+        label: `Bạn mới quẹt ${Object.keys(currentMember.placeVotes).length}/${room.places.length} địa điểm`,
         step: 'places',
-      });
-    } else if (placeSummary.status === 'waiting') {
-      pendingActions.push({
-        label: 'Chưa có địa điểm nào nhận được lượt thích.',
-        step: 'places',
-      });
+      };
     }
-  }
+    return null;
+  }, [showTime, showBudget, showPlaces, currentMember, room.places.length]);
+
+  const handleTogglePlaceChoice = (placeId: string) => {
+    if (!currentMember.isHost || room.confirmedPlan) return;
+    setSelectionHint('');
+    setSelectedPlaceIds((prev) => {
+      const clean = prev.filter((id) => room.places.some((p) => p.id === id));
+      if (clean.includes(placeId)) {
+        return clean.filter((id) => id !== placeId);
+      }
+      if (clean.length >= MAX_LOCK_CHOICES) {
+        setSelectionHint('Chỉ chọn tối đa 2 kèo. Bỏ chọn 1 phương án để đổi.');
+        return clean;
+      }
+      return [...clean, placeId];
+    });
+  };
+
+  const handleToggleSlotChoice = (slotKey: string) => {
+    if (!currentMember.isHost || room.confirmedPlan) return;
+    setSelectionHint('');
+    // When places is OFF, time slots are the primary 1–2 kèo choices; when places is ON, allow 1 primary time slot
+    const maxSlots = showPlaces ? 1 : MAX_LOCK_CHOICES;
+    setSelectedSlotKeys((prev) => {
+      const clean = prev.filter((k) => Boolean(timeSummary.slotStats[k]));
+      if (clean.includes(slotKey)) {
+        if (maxSlots === 1) return clean; // keep selected when single-slot
+        return clean.filter((k) => k !== slotKey);
+      }
+      if (maxSlots === 1) {
+        return [slotKey];
+      }
+      if (clean.length >= maxSlots) {
+        setSelectionHint('Chỉ chọn tối đa 2 khung giờ. Bỏ chọn 1 khung giờ để đổi.');
+        return clean;
+      }
+      return [...clean, slotKey];
+    });
+  };
+
+  const canConfirmSelection = useMemo(() => {
+    if (showPlaces) {
+      return (
+        validSelectedPlaceIds.length >= 1 &&
+        validSelectedPlaceIds.length <= MAX_LOCK_CHOICES
+      );
+    }
+    if (showTime && rankedSlots.length > 0) {
+      return (
+        validSelectedSlotKeys.length >= 1 &&
+        validSelectedSlotKeys.length <= MAX_LOCK_CHOICES
+      );
+    }
+    return true;
+  }, [showPlaces, showTime, rankedSlots.length, validSelectedPlaceIds.length, validSelectedSlotKeys.length]);
+
+  const handleConfirmSubmit = () => {
+    if (!currentMember.isHost) return;
+
+    if (showPlaces && validSelectedPlaceIds.length === 0) {
+      setSelectionHint('Vui lòng chọn ít nhất 1 địa điểm để chốt kèo.');
+      return;
+    }
+    if (!showPlaces && showTime && rankedSlots.length > 0 && validSelectedSlotKeys.length === 0) {
+      setSelectionHint('Vui lòng chọn ít nhất 1 khung giờ để chốt kèo.');
+      return;
+    }
+
+    const chosenPlaces: ConfirmedPlaceChoice[] = showPlaces
+      ? validSelectedPlaceIds
+          .slice(0, MAX_LOCK_CHOICES)
+          .map((id) => room.places.find((p) => p.id === id))
+          .filter((p): p is NonNullable<typeof p> => Boolean(p))
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            area: p.area,
+            googleMapsUrl: p.googleMapsUrl,
+          }))
+      : [];
+
+    const effectiveSlotKeysToSave =
+      showTime && validSelectedSlotKeys.length > 0
+        ? validSelectedSlotKeys.slice(0, showPlaces ? 1 : MAX_LOCK_CHOICES)
+        : showTime && defaultSlotKey
+          ? [defaultSlotKey]
+          : [];
+
+    const chosenSlots: ConfirmedSlotChoice[] = effectiveSlotKeysToSave
+      .map((k) => timeSummary.slotStats[k])
+      .filter((s): s is NonNullable<typeof s> => Boolean(s))
+      .map((s) => ({ slotKey: s.slotKey, label: s.label }));
+
+    const chosenBudgetSummary = showBudget
+      ? budgetSummary.submittedCount > 0
+        ? `${budgetSummary.displayText}/người`
+        : 'Chưa có ngân sách chung'
+      : null;
+
+    const plan: ConfirmedPlan = {
+      slotKey: chosenSlots[0]?.slotKey || null,
+      slotLabel:
+        chosenSlots.length > 0
+          ? chosenSlots.map((s) => s.label).join(' & ')
+          : showTime
+            ? 'Chưa chốt khung giờ'
+            : null,
+      placeId: chosenPlaces[0]?.id || null,
+      placeName:
+        chosenPlaces.length > 0
+          ? chosenPlaces.map((p) => p.name).join(' & ')
+          : showPlaces
+            ? 'Chưa chốt địa điểm'
+            : null,
+      selectedPlaces: chosenPlaces.length > 0 ? chosenPlaces : undefined,
+      selectedSlots: chosenSlots.length > 0 ? chosenSlots : undefined,
+      budgetSummary: chosenBudgetSummary,
+      confirmedAt: new Date().toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      confirmedBy: currentMember.nickname,
+    };
+
+    pendingScrollAfterConfirmRef.current = true;
+    setJustLockedToast(true);
+    setSelectionHint('');
+    onConfirmPlan(plan);
+  };
+
+  const handleEditConfirmedPlan = () => {
+    // Preserve current confirmed choices when re-opening selection
+    const prevPlaces = getConfirmedPlaces(room.confirmedPlan).map((p) => p.id);
+    if (prevPlaces.length > 0) {
+      setSelectedPlaceIds(prevPlaces.slice(0, MAX_LOCK_CHOICES));
+    }
+    const prevSlots = getConfirmedSlots(room.confirmedPlan).map((s) => s.slotKey);
+    if (prevSlots.length > 0) {
+      setSelectedSlotKeys(prevSlots.slice(0, MAX_LOCK_CHOICES));
+    }
+    setShowPostConfirmDetails(false);
+    onClearConfirmedPlan();
+  };
 
   const handleCopySummary = async () => {
     const res = await copyToClipboard(shareText);
@@ -152,666 +383,961 @@ export function ResultsDashboardStep({
     setCopyFeedback({ target: 'link', ...res });
   };
 
-  const handleConfirmSubmit = () => {
-    const chosenSlotLabel = showTime
-      ? effectiveSlotKey && timeSummary.slotStats[effectiveSlotKey]
-        ? timeSummary.slotStats[effectiveSlotKey].label
-        : 'Chưa chốt khung giờ'
-      : null;
+  const confirmedPlaces = useMemo(
+    () => getConfirmedPlaces(room.confirmedPlan),
+    [room.confirmedPlan]
+  );
+  const confirmedSlots = useMemo(
+    () => getConfirmedSlots(room.confirmedPlan),
+    [room.confirmedPlan]
+  );
 
-    const chosenPlace = showPlaces
-      ? room.places.find((p) => p.id === effectivePlaceId) || null
-      : null;
-
-    const chosenBudgetSummary = showBudget
-      ? budgetSummary.submittedCount > 0
-        ? `${budgetSummary.displayText}/người`
-        : 'Chưa có ngân sách chung'
-      : null;
-
-    const plan: ConfirmedPlan = {
-      slotKey: showTime ? effectiveSlotKey : null,
-      slotLabel: chosenSlotLabel,
-      placeId: chosenPlace?.id || null,
-      placeName: showPlaces ? chosenPlace?.name || 'Chưa chốt địa điểm' : null,
-      budgetSummary: chosenBudgetSummary,
-      confirmedAt: new Date().toLocaleTimeString('vi-VN', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-      confirmedBy: currentMember.nickname,
-    };
-    onConfirmPlan(plan);
-  };
-
-  const summaryGridClass =
-    activeFeatureCount === 1
-      ? 'grid-cols-1'
-      : activeFeatureCount === 2
-        ? 'grid-cols-1 md:grid-cols-2'
-        : 'grid-cols-1 md:grid-cols-3';
-
-  const confirmedHeadline =
-    room.confirmedPlan?.placeName ||
-    room.confirmedPlan?.slotLabel ||
-    room.confirmedPlan?.budgetSummary ||
-    room.title;
-
-  const confirmedDetailParts: string[] = [];
-  if (showTime && room.confirmedPlan?.slotLabel) {
-    confirmedDetailParts.push(`Thời gian: ${room.confirmedPlan.slotLabel}`);
-  }
-  if (showBudget && room.confirmedPlan?.budgetSummary) {
-    confirmedDetailParts.push(`Ngân sách đề xuất: ${room.confirmedPlan.budgetSummary}`);
-  }
-  if (showPlaces && room.confirmedPlan?.placeName && confirmedHeadline !== room.confirmedPlan.placeName) {
-    confirmedDetailParts.push(`Địa điểm: ${room.confirmedPlan.placeName}`);
-  }
+  // Count how many quick summary cells we show
+  const activeSummaryCols =
+    Number(showTime) + Number(showBudget) + Number(showPlaces && !room.confirmedPlan);
 
   return (
-    <section className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div className="space-y-1">
+    <section className="space-y-5 sm:space-y-6">
+      {/* Compact Page Title */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div className="space-y-1 min-w-0">
           <p className="text-xs font-semibold text-slate-500">
-            <span className="text-orange-600">Bước {stepNumber}</span> · Tổng hợp kết quả ·{' '}
+            <span className="text-orange-600">Bước {stepNumber}</span> · Kết quả ·{' '}
             <span className="font-mono tabular-nums">
               {completedMembers}/{totalMembers}
             </span>{' '}
-            hoàn thành
-            {room.isDemo ? ' · Demo' : ''}
+            đã xong
           </p>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">
+          <h2 className="text-xl sm:text-3xl font-extrabold text-slate-900 font-display leading-tight [text-wrap:balance]">
             {room.title}
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-xs sm:text-sm text-slate-500">
             {room.area} · {formatRoomActivities(room)}
           </p>
         </div>
 
-        {isFullTeamDone && (
+        {isFullTeamDone && !room.confirmedPlan && (
           <img
             src={BRAND_ASSETS.badgeFullTeam}
             alt="Full team đã bình chọn"
             referrerPolicy="no-referrer"
-            className="h-12 w-auto object-contain shrink-0 self-start sm:self-end"
+            className="h-10 sm:h-11 w-auto object-contain shrink-0 self-start sm:self-end"
           />
         )}
       </div>
 
-      {/* Confirmed Plan Banner */}
+      {/* ============================================================
+          STATE A: CONFIRMED RESULT & NEXT-STEP ACTION (Auto-Scroll Target)
+         ============================================================ */}
       {room.confirmedPlan && (
-        <div className="rounded-2xl bg-emerald-900 text-white p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
-              <img
-                src={BRAND_ASSETS.badgeChotLich}
-                alt="Chốt lịch thành công"
-                referrerPolicy="no-referrer"
-                className="w-16 h-16 object-contain shrink-0 hidden sm:block"
-              />
-              <div className="space-y-1 min-w-0">
-                <p className="text-xs font-semibold text-emerald-200">
-                  Đã chốt bởi {room.confirmedPlan.confirmedBy} lúc {room.confirmedPlan.confirmedAt}
-                </p>
-                <h3 className="text-xl sm:text-2xl font-extrabold font-display leading-snug">
-                  {confirmedHeadline}
-                </h3>
-                {confirmedDetailParts.length > 0 && (
-                  <p className="text-sm text-emerald-100">{confirmedDetailParts.join(' · ')}</p>
-                )}
+        <div
+          ref={confirmedSectionRef}
+          tabIndex={-1}
+          className="scroll-mt-20 bg-white rounded-2xl border border-emerald-200 overflow-hidden focus:outline-none"
+        >
+          {/* Top Emerald Confirmation Strip */}
+          <div className="bg-emerald-900 text-white px-5 py-5 sm:px-6 sm:py-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <img
+                  src={BRAND_ASSETS.badgeChotLich}
+                  alt="Chốt lịch thành công"
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-semibold text-emerald-200">
+                    {justLockedToast ? 'Đã chốt kèo thành công · ' : ''}
+                    Chốt bởi {room.confirmedPlan.confirmedBy} lúc {room.confirmedPlan.confirmedAt}
+                  </p>
+                  <h3 className="text-lg sm:text-2xl font-extrabold font-display leading-snug">
+                    {confirmedPlaces.length > 0
+                      ? confirmedPlaces.length === 2
+                        ? 'Đã chốt 2 phương án đi chơi'
+                        : confirmedPlaces[0].name
+                      : confirmedSlots.length > 0
+                        ? confirmedSlots.map((s) => s.label).join(' & ')
+                        : room.confirmedPlan.budgetSummary || room.title}
+                  </h3>
+                </div>
               </div>
+
+              {currentMember.isHost && (
+                <button
+                  type="button"
+                  onClick={handleEditConfirmedPlan}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
+                >
+                  Đổi lựa chọn
+                </button>
+              )}
             </div>
 
-            {currentMember.isHost && (
+            {/* Primary Next Step CTA directly inside viewport after scroll */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              {room.enableTripPlanner && onStartTripPlanner && (
+                <button
+                  type="button"
+                  onClick={onStartTripPlanner}
+                  className="min-h-[48px] px-6 py-3 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap"
+                >
+                  <MapIcon className="w-4 h-4 shrink-0" />
+                  <span>{room.tripPlanner ? 'Mở Trip Planner' : 'Bắt đầu lập lịch trình'}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={onClearConfirmedPlan}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
+                onClick={handleCopySummary}
+                className={`min-h-[46px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                  room.enableTripPlanner && onStartTripPlanner
+                    ? 'bg-white/12 hover:bg-white/20 text-white'
+                    : 'bg-orange-500 hover:bg-orange-400 text-white font-bold'
+                }`}
               >
-                Điều chỉnh lại
+                {copyFeedback?.target === 'summary' && copyFeedback.ok ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                <span>Sao chép kết quả</span>
               </button>
+
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-white/12 hover:bg-white/20 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                {copyFeedback?.target === 'link' && copyFeedback.ok ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <Share2 className="w-4 h-4" />
+                )}
+                <span>Link phòng</span>
+              </button>
+            </div>
+
+            {copyFeedback && (
+              <p role="status" className="text-xs font-medium text-emerald-100">
+                {copyFeedback.message}
+              </p>
             )}
           </div>
 
-          {room.enableTripPlanner && onStartTripPlanner && (
-            <div className="pt-4 border-t border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs sm:text-sm text-emerald-100">
-                {room.tripPlanner
-                  ? 'Tiếp tục sắp xếp lịch trình từng ngày, hành trang và chi phí trong Trip Planner.'
-                  : 'Chuyển sang Trip Planner để xếp lịch trình nhiều ngày và chuẩn bị hành trang.'}
-              </p>
+          {/* Clean Locked Choices Breakdown (1 or 2 venues + Time + Budget) */}
+          <div className="divide-y divide-slate-100">
+            {showPlaces && confirmedPlaces.length > 0 && (
+              <div className="p-5 sm:px-6 space-y-3">
+                <p className="text-xs font-semibold text-slate-500">
+                  Địa điểm đã chốt ({confirmedPlaces.length}/{MAX_LOCK_CHOICES})
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {confirmedPlaces.map((choice, idx) => {
+                    const fullPlace = room.places.find((p) => p.id === choice.id);
+                    const mapsUrl = choice.googleMapsUrl || fullPlace?.googleMapsUrl;
+                    return (
+                      <div
+                        key={choice.id}
+                        className="flex items-center gap-3.5 py-2.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200/80 min-w-0"
+                      >
+                        {fullPlace && (
+                          <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-200 shrink-0">
+                            <PlaceImage place={fullPlace} className="w-full h-full" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-semibold text-emerald-700">
+                            Phương án {idx + 1}
+                          </p>
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {choice.name}
+                          </p>
+                          {(fullPlace?.area || choice.area) && (
+                            <p className="text-xs text-slate-500 truncate">
+                              {fullPlace?.area || choice.area}
+                              {fullPlace
+                                ? ` · ${formatPriceRange(fullPlace.priceMin, fullPlace.priceMax)}`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+                        {mapsUrl && (
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-orange-600 hover:bg-orange-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <span>Maps</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Time & Shared Budget Summary Row */}
+            {(showTime || showBudget) && (
+              <div className="px-5 py-4 sm:px-6 flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-8 text-sm">
+                {showTime && (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CalendarDays className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span className="text-slate-500 shrink-0">Thời gian:</span>
+                    <span className="font-bold text-slate-900 truncate">
+                      {confirmedSlots.length > 0
+                        ? confirmedSlots.map((s) => s.label).join(' & ')
+                        : room.confirmedPlan.slotLabel || 'Chưa chọn'}
+                    </span>
+                  </div>
+                )}
+
+                {showBudget && room.confirmedPlan.budgetSummary && (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="text-slate-500 shrink-0">Ngân sách chung:</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {room.confirmedPlan.budgetSummary}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Reference Details (Rankings + Members) */}
+            <div className="px-5 py-3.5 sm:px-6 bg-slate-50/60">
               <button
                 type="button"
-                onClick={onStartTripPlanner}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-sm font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+                onClick={() => setShowPostConfirmDetails((prev) => !prev)}
+                className="w-full min-h-[38px] flex items-center justify-between text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 transition-colors"
               >
-                <MapIcon className="w-4 h-4 shrink-0" />
-                <span>{room.tripPlanner ? 'Mở Trip Planner' : 'Bắt đầu lập lịch trình'}</span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
+                <span>
+                  Xem chi tiết bình chọn & thành viên ({completedMembers}/{totalMembers})
+                </span>
+                {showPostConfirmDetails ? (
+                  <ChevronUp className="w-4 h-4 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 shrink-0" />
+                )}
+              </button>
+
+              {showPostConfirmDetails && (
+                <div className="pt-4 mt-3 border-t border-slate-200/80 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  {showPlaces && (
+                    <div className="lg:col-span-7 space-y-2">
+                      <p className="text-xs font-bold text-slate-700">Bảng bình chọn địa điểm</p>
+                      <div className="divide-y divide-slate-200/70">
+                        {placeSummary.ranked.map((item) => {
+                          const isLockedChoice = confirmedPlaces.some((p) => p.id === item.place.id);
+                          return (
+                            <div
+                              key={item.place.id}
+                              className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                <span className="font-mono text-xs text-slate-400 tabular-nums w-6 shrink-0">
+                                  {item.likes === 0 ? '—' : `#${item.rank}`}
+                                </span>
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {item.place.name}
+                                </span>
+                                {isLockedChoice && (
+                                  <span className="text-[11px] font-bold text-emerald-700 shrink-0">
+                                    · Đã chốt
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums shrink-0">
+                                {item.likes} thích
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={showPlaces ? 'lg:col-span-5 space-y-2' : 'lg:col-span-12 space-y-2'}>
+                    <p className="text-xs font-bold text-slate-700">
+                      Thành viên ({room.members.length})
+                    </p>
+                    <div className="divide-y divide-slate-200/70">
+                      {room.members.map((member) => {
+                        const timeDone = member.availableSlots.length > 0;
+                        const budgetDone =
+                          member.privateBudgetVnd !== null && member.privateBudgetVnd > 0;
+                        const votedPlaces = Object.keys(member.placeVotes).length;
+                        const doneAll =
+                          (!showTime || timeDone) &&
+                          (!showBudget || budgetDone) &&
+                          (!showPlaces || votedPlaces >= room.places.length);
+                        return (
+                          <div
+                            key={member.id}
+                            className="py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="font-semibold text-slate-900 truncate">
+                              {member.nickname}
+                              {member.id === currentMember.id ? ' (Bạn)' : ''}
+                            </span>
+                            <span
+                              className={`font-medium shrink-0 ${
+                                doneAll ? 'text-emerald-700' : 'text-slate-400'
+                              }`}
+                            >
+                              {doneAll ? 'Hoàn thành' : 'Chưa xong'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          STATE B: ACTIVE DECISION WORKSPACE (Before Locking)
+         ============================================================ */}
+      {!room.confirmedPlan && (
+        <>
+          {/* Compact Single-Line Pending Nudge (only if current user missed a step) */}
+          {myPendingStep && !room.isLocked && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-amber-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>{myPendingStep.label}.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onJumpToStep(myPendingStep.step)}
+                className="text-xs font-bold text-amber-950 underline underline-offset-4 hover:text-orange-700 self-start sm:self-auto whitespace-nowrap shrink-0"
+              >
+                Hoàn thành ngay →
               </button>
             </div>
           )}
-        </div>
-      )}
 
-      {/* Pending Notice (Compact) */}
-      {pendingActions.length > 0 && !room.confirmedPlan && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-200 px-5 py-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>Còn thiếu phản hồi</span>
-          </div>
-          <ul className="space-y-1.5">
-            {pendingActions.map((item, idx) => (
-              <li
-                key={idx}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-amber-900"
+          {/* Clean Consensus Summary Strip (1 flat white container, subtle dividers, zero nested cards) */}
+          {activeSummaryCols > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div
+                className={`grid grid-cols-1 ${
+                  activeSummaryCols === 2 ? 'md:grid-cols-2' : activeSummaryCols >= 3 ? 'md:grid-cols-3' : ''
+                } divide-y md:divide-y-0 md:divide-x divide-slate-100`}
               >
-                <span>{item.label}</span>
-                {!room.isLocked && (
-                  <button
-                    type="button"
-                    onClick={() => onJumpToStep(item.step)}
-                    className="text-xs font-semibold text-amber-950 underline underline-offset-4 hover:text-orange-700 self-start sm:self-auto whitespace-nowrap"
-                  >
-                    Hoàn thành ngay →
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Unified Key Metrics Bar (Single surface separated by hairlines — no cluttered card wall) */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className={`grid ${summaryGridClass} divide-y md:divide-y-0 md:divide-x divide-slate-100`}>
-          {/* Metric 1: Time */}
-          {showTime && (
-            <div className="p-5 flex flex-col justify-between gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <CalendarDays className="w-4 h-4 text-orange-600" />
-                    Thời gian đề xuất
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {timeSummary.submittedCount}/{timeSummary.totalMembers}
-                  </span>
-                </div>
-
-                {timeSummary.status === 'waiting' && (
-                  <p className="text-sm font-bold text-amber-800">Đang chờ thêm phản hồi</p>
-                )}
-
-                {timeSummary.status === 'winner' && timeSummary.topSlots[0] && (
-                  <div>
-                    <p className="text-lg font-extrabold text-slate-900">
-                      {timeSummary.topSlots[0].label}
-                    </p>
-                    <p className="text-xs text-emerald-700 font-semibold tabular-nums mt-0.5">
-                      {timeSummary.topSlots[0].count}/{timeSummary.totalMembers} người rảnh (
-                      {timeSummary.topSlots[0].voters.join(', ')})
-                    </p>
-                  </div>
-                )}
-
-                {timeSummary.status === 'tie' && (
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-amber-800">
-                      Đồng hạng ({timeSummary.maxCount}/{timeSummary.totalMembers} người rảnh)
-                    </p>
-                    <ul className="space-y-0.5 text-xs text-slate-800 font-semibold">
-                      {timeSummary.topSlots.map((slot) => (
-                        <li key={slot.slotKey}>· {slot.label}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-
-              {!room.isLocked && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToStep('time')}
-                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
-                >
-                  Sửa giờ rảnh →
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Metric 2: Shared Private Budget (NEVER exposes individual budgets) */}
-          {showBudget && (
-            <div className="p-5 flex flex-col justify-between gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                    Ngân sách chung
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
-                  </span>
-                </div>
-
-                <p className="text-2xl font-mono font-extrabold text-slate-900 tabular-nums">
-                  {budgetSummary.submittedCount > 0 ? budgetSummary.displayText : 'Chưa có dữ liệu'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {budgetSummary.submittedCount > 0 ? 'mỗi người · ' : ''}
-                  Tổng hợp từ{' '}
-                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
-                    {budgetSummary.submittedCount}/{budgetSummary.totalMembers}
-                  </span>{' '}
-                  phản hồi
-                </p>
-              </div>
-
-              {!room.isLocked && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToStep('budget')}
-                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
-                >
-                  Cập nhật ngân sách →
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Metric 3: Leading Venue */}
-          {showPlaces && (
-            <div className="p-5 flex flex-col justify-between gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <MapPin className="w-4 h-4 text-sky-700" />
-                    Địa điểm dẫn đầu
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {placeSummary.votedMemberCount}/{placeSummary.totalMembers}
-                  </span>
-                </div>
-
-                {placeSummary.status === 'waiting' && (
-                  <p className="text-sm font-bold text-amber-800">Chưa có lượt thích</p>
-                )}
-
-                {placeSummary.status === 'winner' && placeSummary.leaders[0] && (
-                  <div>
-                    <p className="text-lg font-extrabold text-slate-900 leading-snug">
-                      {placeSummary.leaders[0].place.name}
-                    </p>
-                    <p className="text-xs font-semibold text-emerald-700 tabular-nums mt-0.5">
-                      {placeSummary.leaders[0].likes} lượt thích ·{' '}
-                      {formatPriceRange(
-                        placeSummary.leaders[0].place.priceMin,
-                        placeSummary.leaders[0].place.priceMax
+                {showTime && (
+                  <div className="p-4 sm:p-5 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-medium text-slate-500">Giờ đông nhất</p>
+                      <p className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                        {timeSummary.topSlots[0]
+                          ? timeSummary.topSlots[0].label
+                          : 'Chưa có phản hồi'}
+                      </p>
+                      {timeSummary.topSlots[0] && (
+                        <p className="text-xs text-emerald-700 font-medium tabular-nums">
+                          {timeSummary.topSlots[0].count}/{timeSummary.totalMembers} người rảnh
+                          {timeSummary.topSlots.length > 1
+                            ? ` · +${timeSummary.topSlots.length - 1} khung đồng hạng`
+                            : ''}
+                        </p>
                       )}
-                    </p>
+                    </div>
+                    {!room.isLocked && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToStep('time')}
+                        className="text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap shrink-0 pt-0.5"
+                      >
+                        Sửa
+                      </button>
+                    )}
                   </div>
                 )}
 
-                {placeSummary.status === 'tie' && (
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-amber-800">
-                      Đồng hạng #1 ({placeSummary.topLikes} lượt thích)
-                    </p>
-                    <ul className="space-y-0.5 text-xs text-slate-800 font-semibold">
-                      {placeSummary.leaders.map((item) => (
-                        <li key={item.place.id}>· {item.place.name}</li>
-                      ))}
-                    </ul>
+                {showBudget && (
+                  <div className="p-4 sm:p-5 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-medium text-slate-500">Ngân sách chung</p>
+                      <p className="text-base sm:text-lg font-mono font-extrabold text-slate-900 tabular-nums">
+                        {budgetSummary.submittedCount > 0 ? budgetSummary.displayText : 'Chưa có'}
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {budgetSummary.submittedCount > 0 ? 'mỗi người · ' : ''}
+                        {budgetSummary.submittedCount}/{budgetSummary.totalMembers} phản hồi
+                      </p>
+                    </div>
+                    {!room.isLocked && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToStep('budget')}
+                        className="text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap shrink-0 pt-0.5"
+                      >
+                        Sửa
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {showPlaces && (
+                  <div className="p-4 sm:p-5 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-medium text-slate-500">Địa điểm dẫn đầu</p>
+                      <p className="text-sm sm:text-base font-bold text-slate-900 leading-snug truncate">
+                        {placeSummary.leaders[0]
+                          ? placeSummary.leaders[0].place.name
+                          : 'Chưa có lượt thích'}
+                      </p>
+                      {placeSummary.leaders[0] && (
+                        <p className="text-xs text-emerald-700 font-medium tabular-nums">
+                          {placeSummary.leaders[0].likes} lượt thích
+                          {placeSummary.leaders.length > 1
+                            ? ` · đồng hạng ${placeSummary.leaders.length} quán`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                    {!room.isLocked && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToStep('places')}
+                        className="text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap shrink-0 pt-0.5"
+                      >
+                        Đổi chọn
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* MAIN DECISION SURFACE: Pick 1–2 Kèo + Confirm Right Here */}
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            {/* Decision Header + Selection Counter */}
+            <div className="p-4 sm:p-6 border-b border-slate-100 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
+                    {showPlaces
+                      ? currentMember.isHost
+                        ? 'Chọn 1 hoặc 2 địa điểm để chốt kèo'
+                        : 'Kết quả bình chọn địa điểm'
+                      : showTime
+                        ? currentMember.isHost
+                          ? 'Chọn 1 hoặc 2 khung giờ để chốt kèo'
+                          : 'Kết quả bình chọn thời gian'
+                        : 'Xác nhận chốt kèo'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {currentMember.isHost
+                      ? showPlaces
+                        ? 'Chạm vào phương án bên dưới để chọn tối thiểu 1 và tối đa 2 kèo phù hợp nhất.'
+                        : showTime
+                          ? 'Chọn 1 hoặc 2 khung giờ thuận tiện nhất cho nhóm trước khi xác nhận.'
+                          : 'Xác nhận mức ngân sách chung của nhóm.'
+                      : 'Chủ phòng sẽ chọn 1–2 phương án cuối cùng để chốt kèo.'}
+                  </p>
+                </div>
+
+                {currentMember.isHost && (showPlaces || showTime) && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
+                      Đã chọn{' '}
+                      {showPlaces ? validSelectedPlaceIds.length : validSelectedSlotKeys.length}/
+                      {MAX_LOCK_CHOICES} kèo
+                    </span>
                   </div>
                 )}
               </div>
 
-              {!room.isLocked && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToStep('places')}
-                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 text-left w-fit"
+              {selectionHint && (
+                <p
+                  role="status"
+                  className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2"
                 >
-                  Đổi bình chọn →
-                </button>
+                  {selectionHint}
+                </p>
               )}
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Main 2-Column Content */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT 7 COLS: Places Leaderboard */}
-        {showPlaces && (
-          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
-              <h3 className="text-base font-extrabold text-slate-900 font-display">
-                Xếp hạng địa điểm
-              </h3>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {room.places.length} địa điểm
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-100 px-5">
-              {placeSummary.ranked.map((item) => (
-                <div key={item.place.id} className="py-4 flex items-start gap-3.5">
-                  <div className="w-20 h-16 rounded-xl overflow-hidden bg-slate-100 shrink-0">
-                    <PlaceImage place={item.place} className="w-full h-full" />
-                  </div>
-
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
-                            item.rank === 1 && item.likes > 0
-                              ? 'text-orange-600'
-                              : 'text-slate-400'
+              {/* Time Slot Selector when both Places & Time are active */}
+              {currentMember.isHost && showPlaces && showTime && rankedSlots.length > 0 && (
+                <div className="pt-2 space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">Khung giờ dự kiến</p>
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                    {rankedSlots.slice(0, 5).map((slot) => {
+                      const active = validSelectedSlotKeys[0] === slot.slotKey;
+                      return (
+                        <button
+                          key={slot.slotKey}
+                          type="button"
+                          onClick={() => handleToggleSlotChoice(slot.slotKey)}
+                          aria-pressed={active}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          {item.likes === 0 ? '—' : `#${item.rank}`}
-                        </span>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                          {item.place.name}
-                        </h4>
-                        {item.rank === 1 && item.likes > 0 && !item.isTiedRank && (
-                          <img
-                            src={BRAND_ASSETS.badgeKeoThom}
-                            alt="Kèo thơm"
-                            referrerPolicy="no-referrer"
-                            className="h-6 w-auto object-contain shrink-0"
-                          />
-                        )}
-                      </div>
-
-                      <span className="inline-flex items-center gap-1 text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
-                        <Heart
-                          className={`w-4 h-4 ${
-                            item.likes > 0 ? 'text-orange-600 fill-orange-600' : 'text-slate-300'
-                          }`}
-                        />
-                        {item.likes}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-slate-500">
-                      {item.place.category} · {item.place.area} ·{' '}
-                      <span className="font-mono text-slate-700 tabular-nums">
-                        {formatPriceRange(item.place.priceMin, item.place.priceMax)}
-                      </span>
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      <span className="text-slate-400 tabular-nums">
-                        {item.likes} thích · {item.skips} bỏ qua
-                      </span>
-
-                      {showBudget && item.budgetFit === 'fit' && (
-                        <span className="font-semibold text-emerald-700">Hợp ngân sách</span>
-                      )}
-                      {showBudget && item.budgetFit === 'stretch' && (
-                        <span className="font-semibold text-amber-700">Sát ngưỡng</span>
-                      )}
-                      {showBudget && item.budgetFit === 'over' && (
-                        <span className="font-semibold text-rose-700">Cao hơn ngưỡng</span>
-                      )}
-
-                      <a
-                        href={item.place.googleMapsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-orange-600 hover:text-orange-700"
-                      >
-                        <span>Maps</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
+                          {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          <span>{slot.label}</span>
+                          <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                            ({slot.count}/{timeSummary.totalMembers})
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
-          </div>
-        )}
 
-        {/* RIGHT 5 COLS: Host Decision + Share + Members */}
-        <div
-          className={
-            showPlaces
-              ? 'lg:col-span-5 space-y-5'
-              : 'lg:col-span-12 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
-          }
-        >
-          {/* Host Controls + Share Summary in a unified clean panel */}
-          <div
-            className={`bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 ${
-              showPlaces ? '' : 'lg:col-span-6'
-            }`}
-          >
-            {/* Host Decision */}
-            <div className="p-5 space-y-4">
-              <div className="space-y-0.5">
-                <h3 className="text-base font-extrabold text-slate-900 font-display">
-                  Xác nhận chốt kèo
-                </h3>
-                {!currentMember.isHost && (
-                  <p className="text-xs text-slate-500">Chỉ chủ phòng mới khóa & chốt kèo.</p>
+            {/* Interactive 1–2 Places Picker List */}
+            {showPlaces && (
+              <div className="divide-y divide-slate-100">
+                {placeSummary.ranked.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-500 text-center">
+                    Chưa có địa điểm nào trong phòng.
+                  </p>
+                ) : (
+                  placeSummary.ranked.map((item) => {
+                    const selectedIdx = validSelectedPlaceIds.indexOf(item.place.id);
+                    const isSelected = selectedIdx !== -1;
+                    const isAtLimit =
+                      !isSelected && validSelectedPlaceIds.length >= MAX_LOCK_CHOICES;
+
+                    return (
+                      <div
+                        key={item.place.id}
+                        onClick={() => {
+                          if (currentMember.isHost) {
+                            handleTogglePlaceChoice(item.place.id);
+                          }
+                        }}
+                        role={currentMember.isHost ? 'button' : undefined}
+                        tabIndex={currentMember.isHost ? 0 : undefined}
+                        aria-pressed={currentMember.isHost ? isSelected : undefined}
+                        onKeyDown={(e) => {
+                          if (
+                            currentMember.isHost &&
+                            (e.key === 'Enter' || e.key === ' ')
+                          ) {
+                            e.preventDefault();
+                            handleTogglePlaceChoice(item.place.id);
+                          }
+                        }}
+                        className={`px-4 py-3.5 sm:px-6 sm:py-4 flex items-start sm:items-center gap-3 sm:gap-4 transition-colors ${
+                          currentMember.isHost ? 'cursor-pointer select-none' : ''
+                        } ${
+                          isSelected
+                            ? 'bg-emerald-50/75'
+                            : isAtLimit && currentMember.isHost
+                              ? 'opacity-60 hover:opacity-80'
+                              : currentMember.isHost
+                                ? 'hover:bg-slate-50'
+                                : ''
+                        }`}
+                      >
+                        {/* Selection Checkbox (Host) OR Clean Rank Index (Member) */}
+                        {currentMember.isHost ? (
+                          <span
+                            aria-hidden="true"
+                            className={`mt-1 sm:mt-0 w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                              isSelected
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </span>
+                        ) : (
+                          <span
+                            className={`w-7 text-xs font-mono font-bold tabular-nums shrink-0 pt-1 sm:pt-0 ${
+                              item.rank === 1 && item.likes > 0
+                                ? 'text-orange-600'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {item.likes === 0 ? '—' : `#${item.rank}`}
+                          </span>
+                        )}
+
+                        {/* Thumbnail */}
+                        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                          <PlaceImage place={item.place} className="w-full h-full" />
+                        </div>
+
+                        {/* Content */}
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs font-mono font-bold tabular-nums ${
+                                  item.rank === 1 && item.likes > 0
+                                    ? 'text-orange-600'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {item.likes === 0 ? '—' : `#${item.rank}`}
+                              </span>
+                              <h4 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                                {item.place.name}
+                              </h4>
+                              {item.rank === 1 && item.likes > 0 && !item.isTiedRank && (
+                                <img
+                                  src={BRAND_ASSETS.badgeKeoThom}
+                                  alt="Kèo thơm"
+                                  referrerPolicy="no-referrer"
+                                  className="h-5 w-auto object-contain shrink-0"
+                                />
+                              )}
+                            </div>
+
+                            <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                              <Heart
+                                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                                  item.likes > 0
+                                    ? 'text-orange-600 fill-orange-600'
+                                    : 'text-slate-300'
+                                }`}
+                              />
+                              {item.likes}
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-slate-500 leading-relaxed">
+                            {item.place.area} ·{' '}
+                            <span className="font-mono text-slate-700 tabular-nums">
+                              {formatPriceRange(item.place.priceMin, item.place.priceMax)}
+                            </span>
+                            {showBudget && item.budgetFit === 'fit' && (
+                              <span className="text-emerald-700 font-semibold"> · Hợp ví</span>
+                            )}
+                            {showBudget && item.budgetFit === 'over' && (
+                              <span className="text-rose-700 font-semibold"> · Vượt ngân sách</span>
+                            )}
+                          </p>
+
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            {isSelected ? (
+                              <span className="text-xs font-bold text-emerald-700">
+                                Phương án {selectedIdx + 1} · Đã chọn
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                {currentMember.isHost
+                                  ? isAtLimit
+                                    ? 'Đã đủ 2 kèo'
+                                    : 'Chạm để chọn'
+                                  : `${item.likes} thích · ${item.skips} bỏ qua`}
+                              </span>
+                            )}
+
+                            <a
+                              href={item.place.googleMapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap py-1"
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              <span>Maps</span>
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
+            )}
 
+            {/* Interactive 1–2 Time Slots Picker (only when Places is OFF & Time is ON) */}
+            {!showPlaces && showTime && (
+              <div className="divide-y divide-slate-100">
+                {rankedSlots.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-500 text-center">
+                    Chưa có thành viên nào chọn khung giờ rảnh.
+                  </p>
+                ) : (
+                  rankedSlots.slice(0, 8).map((slot) => {
+                    const selectedIdx = validSelectedSlotKeys.indexOf(slot.slotKey);
+                    const isSelected = selectedIdx !== -1;
+                    const isAtLimit =
+                      !isSelected && validSelectedSlotKeys.length >= MAX_LOCK_CHOICES;
+                    return (
+                      <button
+                        key={slot.slotKey}
+                        type="button"
+                        disabled={!currentMember.isHost}
+                        onClick={() => handleToggleSlotChoice(slot.slotKey)}
+                        aria-pressed={isSelected}
+                        className={`w-full px-4 py-3.5 sm:px-6 flex items-center justify-between gap-3 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-50/75'
+                            : isAtLimit && currentMember.isHost
+                              ? 'opacity-60'
+                              : currentMember.isHost
+                                ? 'hover:bg-slate-50'
+                                : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {currentMember.isHost && (
+                            <span
+                              className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white border-slate-300'
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900">{slot.label}</p>
+                            <p className="text-xs text-slate-500 truncate">
+                              {slot.voters.length > 0
+                                ? slot.voters.join(', ')
+                                : 'Chưa có ai rảnh'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="text-xs sm:text-sm font-mono font-bold text-slate-900 tabular-nums">
+                            {slot.count}/{timeSummary.totalMembers} rảnh
+                          </p>
+                          {isSelected && (
+                            <p className="text-[11px] font-bold text-emerald-700">
+                              Phương án {selectedIdx + 1}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {/* Clear Decision Action Footer */}
+            <div className="p-4 sm:px-6 sm:py-5 bg-slate-50/80 border-t border-slate-100 space-y-3">
               {currentMember.isHost ? (
-                <div className="space-y-3.5">
-                  {!room.confirmedPlan &&
-                    ((showTime && timeSummary.topSlots.length > 0) || showPlaces) && (
-                      <div className="space-y-3">
-                        {showTime && timeSummary.topSlots.length > 0 && (
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="confirm-slot-select"
-                              className="block text-xs font-semibold text-slate-700"
-                            >
-                              Khung giờ chốt
-                            </label>
-                            <select
-                              id="confirm-slot-select"
-                              value={effectiveSlotKey || ''}
-                              onChange={(e) => setSelectedConfirmSlot(e.target.value)}
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900"
-                            >
-                              {timeSummary.topSlots.map((slot) => (
-                                <option key={slot.slotKey} value={slot.slotKey}>
-                                  {slot.label} ({slot.count}/{timeSummary.totalMembers} rảnh)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
+                <>
+                  {/* Selected Summary Preview */}
+                  {showPlaces && (
+                    <div className="text-xs text-slate-600 leading-relaxed">
+                      {validSelectedPlaceIds.length > 0 ? (
+                        <>
+                          <span className="font-semibold text-slate-800">Đang chọn: </span>
+                          {validSelectedPlaceIds
+                            .map((id) => room.places.find((p) => p.id === id)?.name)
+                            .filter(Boolean)
+                            .join(' & ')}
+                        </>
+                      ) : (
+                        <span className="text-amber-800 font-medium">
+                          Chưa chọn địa điểm nào — hãy chọn 1 hoặc 2 kèo ở danh sách trên.
+                        </span>
+                      )}
+                    </div>
+                  )}
 
-                        {showPlaces && (
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="confirm-place-select"
-                              className="block text-xs font-semibold text-slate-700"
-                            >
-                              Địa điểm chốt
-                            </label>
-                            <select
-                              id="confirm-place-select"
-                              value={effectivePlaceId || ''}
-                              onChange={(e) => setSelectedConfirmPlace(e.target.value)}
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900"
-                            >
-                              {placeSummary.ranked.map((item) => (
-                                <option key={item.place.id} value={item.place.id}>
-                                  {item.place.name} ({item.likes} thích)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
                     <button
                       type="button"
                       onClick={onToggleLock}
-                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-100 transition-colors whitespace-nowrap"
                     >
                       {room.isLocked ? (
                         <>
                           <Unlock className="w-4 h-4" />
-                          <span>Mở khóa</span>
+                          <span>Mở khóa bình chọn</span>
                         </>
                       ) : (
                         <>
                           <Lock className="w-4 h-4" />
-                          <span>Khóa phòng</span>
+                          <span>Tạm khóa phòng</span>
                         </>
                       )}
                     </button>
 
-                    {!room.confirmedPlan && (
-                      <button
-                        type="button"
-                        onClick={handleConfirmSubmit}
-                        className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Xác nhận chốt kèo</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={!canConfirmSelection}
+                      onClick={handleConfirmSubmit}
+                      className="sm:min-w-[220px] min-h-[48px] px-6 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-5 h-5 shrink-0" />
+                      <span>
+                        {showPlaces && validSelectedPlaceIds.length > 0
+                          ? `Xác nhận chốt ${validSelectedPlaceIds.length} kèo`
+                          : 'Xác nhận chốt kèo'}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Chỉ chủ phòng ({hostMember?.nickname || 'Chủ phòng'}) mới có quyền chốt kèo cuối cùng.
+                  </p>
+                  {hostMember && onSwitchToHost && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToHost}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Đổi sang Chủ phòng ({hostMember.nickname})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Progressive Disclosure for Secondary Info: Share + Member Progress */}
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowSecondaryDetails((prev) => !prev)}
+              className="w-full px-4 py-3.5 sm:px-6 min-h-[48px] flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
+            >
+              <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+                <Users className="w-4 h-4 text-slate-400 shrink-0" />
+                <span>
+                  Thành viên ({completedMembers}/{totalMembers} xong) & Chia sẻ tóm tắt
+                </span>
+              </span>
+              {showSecondaryDetails ? (
+                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+            </button>
+
+            {showSecondaryDetails && (
+              <div className="px-4 pb-5 pt-4 sm:px-6 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Member Progress (STRICTLY NO BUDGET NUMBERS SHOWN!) */}
+                <div className="lg:col-span-6 space-y-2.5">
+                  <h4 className="text-xs font-bold text-slate-600">
+                    Tiến độ thành viên ({room.members.length})
+                  </h4>
+                  <div className="divide-y divide-slate-100">
+                    {room.members.map((member) => {
+                      const timeDone = member.availableSlots.length > 0;
+                      const budgetDone =
+                        member.privateBudgetVnd !== null && member.privateBudgetVnd > 0;
+                      const votedPlaces = Object.keys(member.placeVotes).length;
+
+                      const parts: Array<{ key: string; label: string; done: boolean }> = [];
+                      if (showTime)
+                        parts.push({ key: 'time', label: `Giờ ${timeDone ? '✓' : '—'}`, done: timeDone });
+                      if (showBudget)
+                        parts.push({
+                          key: 'budget',
+                          label: `Ngân sách ${budgetDone ? '✓' : '—'}`,
+                          done: budgetDone,
+                        });
+                      if (showPlaces) {
+                        parts.push({
+                          key: 'places',
+                          label: `Quán ${votedPlaces}/${room.places.length}`,
+                          done: votedPlaces >= room.places.length,
+                        });
+                      }
+
+                      return (
+                        <div
+                          key={member.id}
+                          className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {member.nickname}
+                              {member.id === currentMember.id ? ' (Bạn)' : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {member.isHost ? 'Chủ phòng' : 'Thành viên'}
+                            </p>
+                          </div>
+
+                          <p className="text-[11px] text-right shrink-0 tabular-nums">
+                            {parts.map((st, idx) => (
+                              <span key={st.key}>
+                                {idx > 0 ? ' · ' : ''}
+                                <span
+                                  className={
+                                    st.done ? 'text-emerald-700 font-medium' : 'text-slate-400'
+                                  }
+                                >
+                                  {st.label}
+                                </span>
+                              </span>
+                            ))}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              ) : (
-                hostMember &&
-                onSwitchToHost && (
-                  <button
-                    type="button"
-                    onClick={onSwitchToHost}
-                    className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold transition-colors"
-                  >
-                    Chuyển sang vai trò Chủ phòng ({hostMember.nickname})
-                  </button>
-                )
-              )}
-            </div>
 
-            {/* Share Summary */}
-            <div className="p-5 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Tóm tắt chia sẻ</h3>
-              <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 rounded-xl p-3.5 leading-relaxed select-all">
-                {shareText}
-              </p>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopySummary}
-                  className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  {copyFeedback?.target === 'summary' && copyFeedback.ok ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  <span>Sao chép tóm tắt</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  {copyFeedback?.target === 'link' && copyFeedback.ok ? (
-                    <Check className="w-4 h-4 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  <span>Link mời</span>
-                </button>
-              </div>
-              {copyFeedback && (
-                <p
-                  role="status"
-                  className={`text-xs font-medium ${
-                    copyFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {copyFeedback.message}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Member Progress (STRICTLY NO BUDGET NUMBERS SHOWN!) */}
-          <div
-            className={`bg-white rounded-2xl border border-slate-200 p-5 space-y-3 ${
-              showPlaces ? '' : 'lg:col-span-6'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
-                <Users className="w-4 h-4 text-slate-400" />
-                Thành viên ({room.members.length})
-              </h3>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {completedMembers}/{totalMembers} xong
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {room.members.map((member) => {
-                const timeDone = member.availableSlots.length > 0;
-                const budgetDone =
-                  member.privateBudgetVnd !== null && member.privateBudgetVnd > 0;
-                const votedPlaces = Object.keys(member.placeVotes).length;
-
-                const parts: Array<{ key: string; label: string; done: boolean }> = [];
-                if (showTime) parts.push({ key: 'time', label: `Giờ ${timeDone ? '✓' : '—'}`, done: timeDone });
-                if (showBudget) parts.push({ key: 'budget', label: `Ngân sách ${budgetDone ? '✓' : '—'}`, done: budgetDone });
-                if (showPlaces) {
-                  parts.push({
-                    key: 'places',
-                    label: `Quán ${votedPlaces}/${room.places.length}`,
-                    done: votedPlaces >= room.places.length,
-                  });
-                }
-
-                return (
-                  <div
-                    key={member.id}
-                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 truncate">
-                        {member.nickname}
-                        {member.id === currentMember.id ? ' (Bạn)' : ''}
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        {member.isHost ? 'Chủ phòng' : 'Thành viên'}
-                      </p>
-                    </div>
-
-                    <p className="text-[11px] text-right shrink-0 tabular-nums">
-                      {parts.map((st, idx) => (
-                        <span key={st.key}>
-                          {idx > 0 ? ' · ' : ''}
-                          <span className={st.done ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                            {st.label}
-                          </span>
-                        </span>
-                      ))}
-                    </p>
+                {/* Share Summary */}
+                <div className="lg:col-span-6 space-y-3">
+                  <h4 className="text-xs font-bold text-slate-600">Tóm tắt chia sẻ</h4>
+                  <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 rounded-xl p-3.5 leading-relaxed select-all break-words">
+                    {shareText}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopySummary}
+                      className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      {copyFeedback?.target === 'summary' && copyFeedback.ok ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                      <span>Sao chép tóm tắt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyLink}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      {copyFeedback?.target === 'link' && copyFeedback.ok ? (
+                        <Check className="w-4 h-4 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                      <span>Link mời</span>
+                    </button>
                   </div>
-                );
-              })}
-            </div>
+                  {copyFeedback && (
+                    <p
+                      role="status"
+                      className={`text-xs font-medium ${
+                        copyFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {copyFeedback.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </section>
   );
 }

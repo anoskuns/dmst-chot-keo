@@ -111,6 +111,21 @@ export function TripPlannerWorkspace({
     window.setTimeout(() => setPdfNotice(''), 4000);
   };
 
+  const workspaceTopRef = useRef<HTMLElement | null>(null);
+
+  const scrollToWorkspaceTop = () => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.requestAnimationFrame(() => {
+      const el = workspaceTopRef.current;
+      if (el) {
+        const y = Math.max(0, window.scrollY + el.getBoundingClientRect().top - 76);
+        window.scrollTo({ top: y, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+      }
+    });
+  };
+
   const handleToggleFinalize = () => {
     if (!isHost) return;
     const willFinalize = !planner.isFinalized;
@@ -123,6 +138,7 @@ export function TripPlannerWorkspace({
       finalizedBy: willFinalize ? currentMember.nickname : undefined,
     }));
     setViewMode(willFinalize ? 'summary' : 'setup');
+    scrollToWorkspaceTop();
   };
 
   const handleSaveTripMeta = (e: FormEvent) => {
@@ -178,150 +194,190 @@ export function TripPlannerWorkspace({
   const tasksDone = planner.tasks.filter((t) => t.completed).length;
 
   return (
-    <section className="space-y-6">
-      {/* Clean Workspace Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="flex items-start gap-4 min-w-0">
-            <img
-              src={BRAND_ASSETS.scheduleNotepad}
-              alt="Trip Planner"
-              referrerPolicy="no-referrer"
-              className="w-12 h-12 object-contain shrink-0 hidden sm:block mt-0.5"
-            />
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                <span className="font-semibold text-orange-600">Trip Planner</span>
-                <span aria-hidden="true">·</span>
-                <span className={planner.isFinalized ? 'font-semibold text-emerald-700' : ''}>
-                  {planner.isFinalized ? 'Đã chốt lịch trình' : 'Đang lập kế hoạch'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{isHost ? 'Chủ phòng' : 'Thành viên'}</span>
+    <section ref={workspaceTopRef} className="scroll-mt-20 space-y-5 sm:space-y-6">
+      {/* Slim Utility Bar in Summary Mode (avoids double-header clutter) OR Full Setup Header */}
+      {viewMode === 'summary' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-slate-500">
+            Trip Planner · {planner.isFinalized ? 'Đã hoàn thiện' : 'Đang xem tổng hợp'}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {isHost && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditTitle(planner.tripTitle);
+                    setEditArea(planner.area);
+                    setEditDeparture(planner.departureDateIso);
+                    setEditNumDays(planner.numDays);
+                    setShowEditTripModal(true);
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Sửa thông tin</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleFinalize}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    planner.isFinalized
+                      ? 'bg-amber-100 hover:bg-amber-200 text-amber-950'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  }`}
+                >
+                  {planner.isFinalized ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>Mở chỉnh sửa</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Chốt lịch trình</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+          {(copyStatus || pdfNotice) && (
+            <p role="status" className="w-full text-xs font-semibold text-emerald-700">
+              {copyStatus || pdfNotice}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <img
+                src={BRAND_ASSETS.scheduleNotepad}
+                alt="Trip Planner"
+                referrerPolicy="no-referrer"
+                className="w-11 h-11 object-contain shrink-0 hidden sm:block mt-0.5"
+              />
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                  <span className="font-semibold text-orange-600">Trip Planner</span>
+                  <span aria-hidden="true">·</span>
+                  <span className={planner.isFinalized ? 'font-semibold text-emerald-700' : ''}>
+                    {planner.isFinalized ? 'Đã chốt lịch trình' : 'Đang lập kế hoạch'}
+                  </span>
+                </div>
+
+                <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 font-display tracking-tight leading-snug">
+                  {planner.tripTitle}
+                </h1>
+
+                <p className="text-xs sm:text-sm text-slate-600">
+                  {planner.area} · {formatTripDurationLabel(planner.numDays)} · Khởi hành{' '}
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                    {planner.departureDateIso}
+                  </span>
+                  {planner.inheritedBudgetLabel ? ` · ${planner.inheritedBudgetLabel}` : ''}
+                </p>
               </div>
+            </div>
 
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display tracking-tight">
-                {planner.tripTitle}
-              </h1>
+            {/* Clean Primary Action Toolbar */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('summary');
+                  scrollToWorkspaceTop();
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl border bg-white border-slate-300 text-slate-800 hover:bg-slate-50 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                <span>Xem kết quả</span>
+              </button>
 
-              <p className="text-sm text-slate-600">
-                {planner.area} · {formatTripDurationLabel(planner.numDays)} · Khởi hành{' '}
-                <span className="font-mono font-semibold text-slate-800 tabular-nums">
-                  {planner.departureDateIso}
-                </span>{' '}
-                · {room.members.length} thành viên
-                {planner.inheritedBudgetLabel ? ` · Ngân sách ${planner.inheritedBudgetLabel}` : ''}
-              </p>
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditTitle(planner.tripTitle);
+                    setEditArea(planner.area);
+                    setEditDeparture(planner.departureDateIso);
+                    setEditNumDays(planner.numDays);
+                    setShowEditTripModal(true);
+                  }}
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Pencil className="w-4 h-4 shrink-0" />
+                  <span>Sửa</span>
+                </button>
+              )}
+
+              {!isHost && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProposalSection(activeTab);
+                    setShowProposalModal(true);
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 text-orange-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <MessageSquarePlus className="w-4 h-4 shrink-0" />
+                  <span>Đề xuất</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCopySummary}
+                aria-label="Sao chép tóm tắt"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Copy className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Sao chép</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <FileDown className="w-4 h-4 shrink-0" />
+                <span>PDF</span>
+              </button>
+
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={handleToggleFinalize}
+                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    planner.isFinalized
+                      ? 'bg-amber-100 hover:bg-amber-200 text-amber-950'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  }`}
+                >
+                  {planner.isFinalized ? (
+                    <>
+                      <Unlock className="w-4 h-4 shrink-0" />
+                      <span>Mở sửa</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Hoàn thiện</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Primary Action Toolbar */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode((m) => (m === 'setup' ? 'summary' : 'setup'))}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                viewMode === 'summary'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              {viewMode === 'summary' ? (
-                <>
-                  <SlidersHorizontal className="w-4 h-4" />
-                  <span>Thiết lập</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="w-4 h-4" />
-                  <span>Xem kết quả</span>
-                </>
-              )}
-            </button>
+          {(copyStatus || pdfNotice) && (
+            <p role="status" className="text-xs font-semibold text-emerald-700">
+              {copyStatus || pdfNotice}
+            </p>
+          )}
 
-            {isHost && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditTitle(planner.tripTitle);
-                  setEditArea(planner.area);
-                  setEditDeparture(planner.departureDateIso);
-                  setEditNumDays(planner.numDays);
-                  setShowEditTripModal(true);
-                }}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Pencil className="w-4 h-4" />
-                <span>Sửa thông tin</span>
-              </button>
-            )}
-
-            {!isHost && (
-              <button
-                type="button"
-                onClick={() => {
-                  setProposalSection(activeTab);
-                  setShowProposalModal(true);
-                }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 text-orange-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <MessageSquarePlus className="w-4 h-4" />
-                <span>Đề xuất</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCopySummary}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Copy className="w-4 h-4" />
-              <span className="hidden sm:inline">Sao chép</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>PDF</span>
-            </button>
-
-            {isHost && (
-              <button
-                type="button"
-                onClick={handleToggleFinalize}
-                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  planner.isFinalized
-                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-950'
-                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                }`}
-              >
-                {planner.isFinalized ? (
-                  <>
-                    <Unlock className="w-4 h-4" />
-                    <span>Mở chỉnh sửa</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Hoàn thiện</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {(copyStatus || pdfNotice) && (
-          <p role="status" className="text-xs font-semibold text-emerald-700">
-            {copyStatus || pdfNotice}
-          </p>
-        )}
-
-        {/* 4 Planning Tabs (Shown in Setup Mode) */}
-        {viewMode === 'setup' && (
+          {/* 4 Planning Tabs */}
           <div
             role="tablist"
             aria-label="Các mục trong Trip Planner"
@@ -346,7 +402,7 @@ export function TripPlannerWorkspace({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onChangeTab(tab.id)}
-                  className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -363,8 +419,8 @@ export function TripPlannerWorkspace({
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Member Change Proposals Inbox */}
       {planner.proposals.length > 0 && viewMode === 'setup' && (
