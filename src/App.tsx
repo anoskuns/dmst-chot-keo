@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { CreateRoomView } from './components/CreateRoomView';
 import { Footer } from './components/Footer';
+import { GoogleAuthGate } from './components/GoogleAuthGate';
 import { HomeView } from './components/HomeView';
 import { JoinRoomView } from './components/JoinRoomView';
 import { ProfileView } from './components/ProfileView';
+import { MatchedLiker, RealtimeMatchModal } from './components/RealtimeMatchModal';
 import { RoomWorkspace } from './components/RoomWorkspace';
 import { ShareRoomModal } from './components/ShareRoomModal';
 import { SoloView } from './components/SoloView';
@@ -16,13 +19,28 @@ import {
   createExpiredSampleRoom,
   DEMO_ROOM_CODE,
   EXPIRED_ROOM_CODE,
-  generateRoomCode,
   normalizeRoomData,
 } from './data/demoData';
 import {
   fetchSharedRoomFromFirestore,
   subscribeSharedRoomFromFirestore,
 } from './services/firestoreService';
+import {
+  fetchPublicCatalog,
+  PublicCatalogData,
+  selectCatalogPlacesForRoom,
+} from './services/publicCatalogService';
+import {
+  deleteRealtimeRoomVote,
+  generateUniqueRoomCode,
+  setRealtimeMemberOnlineStatus,
+  subscribeRealtimeRoomMembers,
+  subscribeRealtimeRoomVotes,
+  updateRealtimeRoomPhase,
+  upsertRealtimeRoomMember,
+  upsertRealtimeRoomVote,
+  upsertUserRoomHistory,
+} from './services/realtimeRoomService';
 import {
   ActivityType,
   AppView,
@@ -31,14 +49,69 @@ import {
   PlaceVoteValue,
   PlannerTabId,
   ProfileTabId,
+  RealtimeRoomMember,
+  RealtimeRoomVote,
   RoomData,
   RoomFeatures,
+  RoomFilters,
   TripPlannerData,
 } from './types/room';
 import { buildRoomDays, getEnabledSteps } from './utils/calculations';
 import { initializeTripPlannerFromRoom } from './utils/tripPlanner';
 
 const STORAGE_KEY = 'chotkeo_prototype_rooms_v1';
+const PENDING_AUTH_ACTION_KEY = 'chotkeo_pending_auth_action_v1';
+
+type PendingAuthAction =
+  | { kind: 'create' }
+  | { kind: 'join-invite'; roomCode: string };
+
+function isSampleRoomCode(code: string | undefined): boolean {
+  if (!code) return false;
+  const upper = code.trim().toUpperCase();
+  return upper === DEMO_ROOM_CODE || upper === EXPIRED_ROOM_CODE;
+}
+
+function parseRoomCodeFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const pathMatch = window.location.pathname.match(/^\/room\/([a-zA-Z0-9_-]{2,32})\/?$/i);
+  if (pathMatch?.[1]) {
+    return decodeURIComponent(pathMatch[1]).trim().toUpperCase();
+  }
+  const params = new URLSearchParams(window.location.search);
+  const roomParam = params.get('room')?.trim().toUpperCase();
+  return roomParam || null;
+}
+
+function savePendingAuthAction(action: PendingAuthAction | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!action) {
+      window.sessionStorage.removeItem(PENDING_AUTH_ACTION_KEY);
+    } else {
+      window.sessionStorage.setItem(PENDING_AUTH_ACTION_KEY, JSON.stringify(action));
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function consumePendingAuthAction(): PendingAuthAction | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_AUTH_ACTION_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_AUTH_ACTION_KEY);
+    const parsed = JSON.parse(raw) as PendingAuthAction;
+    if (parsed && parsed.kind === 'create') return { kind: 'create' };
+    if (parsed && parsed.kind === 'join-invite' && typeof parsed.roomCode === 'string' && parsed.roomCode) {
+      return { kind: 'join-invite', roomCode: parsed.roomCode.toUpperCase() };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function getInitialRooms(): Record<string, RoomData> {
   const defaults: Record<string, RoomData> = {
@@ -76,20 +149,57 @@ export default function App() {
   roomsRef.current = rooms;
 
   const plannerSyncTimerRef = useRef<number | null>(null);
+  const publicCatalogRef = useRef<PublicCatalogData | null>(null);
+  const [publicCatalog, setPublicCatalog] = useState<PublicCatalogData | null>(null);
+
+  useEffect(() => {
+    void fetchPublicCatalog().then((data) => {
+      if (data) {
+        publicCatalogRef.current = data;
+        setPublicCatalog(data);
+      }
+    });
+  }, []);
 
   const [activeMemberByRoom, setActiveMemberByRoom] = useState<Record<string, string>>({});
   const [view, setView] = useState<AppView>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const roomParam = params.get('room')?.trim().toUpperCase();
-      if (roomParam) {
-        return { kind: 'join', prefillCode: roomParam };
-      }
+    const initialRoomCode = parseRoomCodeFromLocation();
+    if (initialRoomCode) {
+      return { kind: 'join', prefillCode: initialRoomCode };
     }
     return { kind: 'home' };
   });
   const [showShareModal, setShowShareModal] = useState(false);
   const [authModal, setAuthModal] = useState<AuthModalState>({ open: false });
+  const [realtimeMembers, setRealtimeMembers] = useState<RealtimeRoomMember[]>([]);
+  const [realtimeVotes, setRealtimeVotes] = useState<RealtimeRoomVote[]>([]);
+  const [activeMatchPlaceId, setActiveMatchPlaceId] = useState<string | null>(null);
+  const [isAutoJoiningRoom, setIsAutoJoiningRoom] = useState(false);
+
+  const dismissedMatchKeysRef = useRef<Set<string>>(new Set());
+  const autoJoinAttemptedRef = useRef<string | null>(null);
+
+  // Resume pending Create Room / Invite Link action seamlessly after Google Redirect Sign-In
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const pending = consumePendingAuthAction();
+    if (!pending) return;
+    if (pending.kind === 'create') {
+      setView({ kind: 'create' });
+    } else if (pending.kind === 'join-invite') {
+      setView({ kind: 'join', prefillCode: pending.roomCode });
+    }
+  }, [authReady, user]);
+
+  // Persist pending action while user is viewing an auth-gated screen so redirect login returns cleanly
+  useEffect(() => {
+    if (!authReady || user) return;
+    if (view.kind === 'create') {
+      savePendingAuthAction({ kind: 'create' });
+    } else if (view.kind === 'join' && view.prefillCode && !isSampleRoomCode(view.prefillCode)) {
+      savePendingAuthAction({ kind: 'join-invite', roomCode: view.prefillCode.toUpperCase() });
+    }
+  }, [authReady, user, view]);
 
   // Persist rooms in browser sessionStorage so guests work seamlessly without sign-in
   useEffect(() => {
@@ -114,19 +224,187 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [view.kind, view.kind === 'room' ? view.step : null]);
 
-  const activeRoom = view.kind === 'room' ? rooms[view.roomCode] || null : null;
-  const activeMemberId = activeRoom ? activeMemberByRoom[activeRoom.code] : undefined;
-  const currentMember =
-    activeRoom?.members.find((m) => m.id === activeMemberId) || activeRoom?.members[0] || null;
-
-  // Live Firestore subscription when signed-in user is inside an active non-demo room
+  const rawActiveRoom = view.kind === 'room' ? rooms[view.roomCode] || null : null;
   const activeNonDemoRoomCode =
-    view.kind === 'room' && activeRoom && !activeRoom.isDemo ? activeRoom.code : null;
+    view.kind === 'room' && rawActiveRoom && !rawActiveRoom.isDemo ? rawActiveRoom.code : null;
 
+  // Keep browser URL synced to /room/:roomCode for non-demo rooms so F5 refresh restores room state
   useEffect(() => {
-    if (!authReady || !user || !activeNonDemoRoomCode) return;
-    const unsubscribe = subscribeSharedRoomFromFirestore(
-      activeNonDemoRoomCode,
+    if (typeof window === 'undefined') return;
+    const currentPath = window.location.pathname;
+    if (currentPath.startsWith('/admin')) return;
+
+    if (view.kind === 'room' && rawActiveRoom && !rawActiveRoom.isDemo) {
+      const targetPath = `/room/${encodeURIComponent(rawActiveRoom.code)}`;
+      if (currentPath !== targetPath || window.location.search) {
+        window.history.replaceState({}, '', targetPath);
+      }
+    } else if (
+      view.kind === 'home' ||
+      view.kind === 'solo' ||
+      view.kind === 'create' ||
+      view.kind === 'profile'
+    ) {
+      if (currentPath.startsWith('/room/') || window.location.search.includes('room=')) {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, [view.kind, rawActiveRoom]);
+
+  // Merge Firestore realtime subcollections (members & votes) over the active non-demo room
+  // so simultaneous swipes never overwrite each other and F5 reload restores exact progress.
+  const activeRoom = useMemo<RoomData | null>(() => {
+    if (!rawActiveRoom) return null;
+    if (rawActiveRoom.isDemo) return rawActiveRoom;
+    if (
+      realtimeMembers.length === 0 &&
+      realtimeVotes.length === 0 &&
+      (!publicCatalog || publicCatalog.places.length === 0)
+    ) {
+      return rawActiveRoom;
+    }
+
+    const votesByUid = new Map<string, Record<string, PlaceVoteValue>>();
+    for (const v of realtimeVotes) {
+      if (v.roomCode.toUpperCase() !== rawActiveRoom.code.toUpperCase()) continue;
+      const existing = votesByUid.get(v.uid) ?? {};
+      existing[v.placeId] = v.vote;
+      votesByUid.set(v.uid, existing);
+    }
+
+    const rtMemberByUid = new Map<string, RealtimeRoomMember>();
+    for (const rm of realtimeMembers) {
+      if (rm.roomCode.toUpperCase() !== rawActiveRoom.code.toUpperCase()) continue;
+      rtMemberByUid.set(rm.uid, rm);
+    }
+
+    const seenUids = new Set<string>();
+    const mergedMembers: MemberRecord[] = rawActiveRoom.members.map((member) => {
+      const uid = member.userId;
+      if (!uid) return member;
+      seenUids.add(uid);
+      const rtMember = rtMemberByUid.get(uid);
+      const rtVotes = votesByUid.get(uid);
+      if (!rtMember && !rtVotes) return member;
+      return {
+        ...member,
+        nickname: rtMember?.displayName || member.nickname,
+        photoURL: rtMember?.photoURL || member.photoURL,
+        isOnline: rtMember ? rtMember.isOnline : member.isOnline,
+        placeVotes: rtVotes ? { ...member.placeVotes, ...rtVotes } : member.placeVotes,
+      };
+    });
+
+    for (const rm of realtimeMembers) {
+      if (rm.roomCode.toUpperCase() !== rawActiveRoom.code.toUpperCase()) continue;
+      if (seenUids.has(rm.uid)) continue;
+      seenUids.add(rm.uid);
+      mergedMembers.push({
+        id: `rt-${rm.uid}`,
+        userId: rm.uid,
+        nickname: rm.displayName,
+        photoURL: rm.photoURL,
+        isOnline: rm.isOnline,
+        isHost: rm.uid === rawActiveRoom.hostId || rm.uid === rawActiveRoom.ownerId,
+        joinedAt: new Date(rm.joinedAtMs).toISOString(),
+        availableSlots: [],
+        hasSubmittedTime: false,
+        privateBudgetVnd: null,
+        placeVotes: votesByUid.get(rm.uid) ?? {},
+      });
+    }
+
+    // Enrich frozen places with fresh published Supabase media/videos when available
+    const enrichedPlaces = (() => {
+      if (!publicCatalog || publicCatalog.places.length === 0) return rawActiveRoom.places;
+      const bySupabaseId = new Map(
+        publicCatalog.places.map((p) => [p.supabasePlaceId || p.id, p])
+      );
+      return rawActiveRoom.places.map((place) => {
+        const lookupId = place.supabasePlaceId || place.id;
+        const fresh = bySupabaseId.get(lookupId);
+        if (!fresh) return place;
+        return {
+          ...place,
+          imageUrl: fresh.imageUrl || place.imageUrl,
+          galleryImages:
+            fresh.galleryImages && fresh.galleryImages.length > 0
+              ? fresh.galleryImages
+              : place.galleryImages,
+          realVideos:
+            fresh.realVideos && fresh.realVideos.length > 0
+              ? fresh.realVideos
+              : place.realVideos,
+          googleMapsUrl: fresh.googleMapsUrl || place.googleMapsUrl,
+        };
+      });
+    })();
+
+    return {
+      ...rawActiveRoom,
+      places: enrichedPlaces,
+      members: mergedMembers,
+    };
+  }, [rawActiveRoom, realtimeMembers, realtimeVotes, publicCatalog]);
+
+  const activeMemberId = activeRoom ? activeMemberByRoom[activeRoom.code] : undefined;
+  const currentMember = useMemo<MemberRecord | null>(() => {
+    if (!activeRoom) return null;
+    if (activeMemberId) {
+      const found = activeRoom.members.find((m) => m.id === activeMemberId);
+      if (found) return found;
+    }
+    if (user && !activeRoom.isDemo) {
+      const byUid = activeRoom.members.find((m) => m.userId === user.uid);
+      if (byUid) return byUid;
+    }
+    return activeRoom.members[0] || null;
+  }, [activeRoom, activeMemberId, user]);
+
+  // Live Firestore subscriptions (room doc + members subcollection + votes subcollection + online presence)
+  useEffect(() => {
+    if (!authReady || !user || !activeNonDemoRoomCode) {
+      setRealtimeMembers([]);
+      setRealtimeVotes([]);
+      setActiveMatchPlaceId(null);
+      return;
+    }
+
+    const roomCode = activeNonDemoRoomCode;
+    const roomSnapshot = roomsRef.current[roomCode];
+    const displayName =
+      profile?.displayName ||
+      roomSnapshot?.members.find((m) => m.userId === user.uid)?.nickname ||
+      user.displayName ||
+      'Thành viên';
+    const photoURL = profile?.photoURL || user.photoURL || '';
+    const initialSwiped = Object.keys(
+      roomSnapshot?.members.find((m) => m.userId === user.uid)?.placeVotes ?? {}
+    ).length;
+
+    void upsertRealtimeRoomMember({
+      roomCode,
+      uid: user.uid,
+      displayName,
+      photoURL,
+      isOnline: true,
+      swipedCount: initialSwiped,
+    });
+
+    if (roomSnapshot) {
+      void upsertUserRoomHistory({
+        uid: user.uid,
+        room: roomSnapshot,
+        role:
+          roomSnapshot.hostId === user.uid || roomSnapshot.ownerId === user.uid
+            ? 'host'
+            : 'member',
+        memberCount: roomSnapshot.members.length,
+      });
+    }
+
+    const unsubRoom = subscribeSharedRoomFromFirestore(
+      roomCode,
       (remoteRoom) => {
         if (!remoteRoom) return;
         setRooms((prev) => {
@@ -144,8 +422,112 @@ export default function App() {
         // Silently keep local room state if remote listener fails
       }
     );
-    return unsubscribe;
-  }, [authReady, user, activeNonDemoRoomCode]);
+
+    const unsubMembers = subscribeRealtimeRoomMembers(
+      roomCode,
+      (members) => setRealtimeMembers(members),
+      () => {
+        // Ignore subcollection read errors gracefully
+      }
+    );
+
+    const unsubVotes = subscribeRealtimeRoomVotes(
+      roomCode,
+      (votes) => setRealtimeVotes(votes),
+      () => {
+        // Ignore subcollection read errors gracefully
+      }
+    );
+
+    const handlePageHide = () => {
+      void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+    };
+    const handleVisibilityChange = () => {
+      void setRealtimeMemberOnlineStatus(
+        roomCode,
+        user.uid,
+        document.visibilityState === 'visible'
+      );
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      unsubRoom();
+      unsubMembers();
+      unsubVotes();
+      void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+    };
+  }, [authReady, user, activeNonDemoRoomCode, profile?.displayName, profile?.photoURL]);
+
+  // Automatic unanimous match detection across all connected members in a realtime room
+  useEffect(() => {
+    if (!activeRoom || activeRoom.isDemo || !activeRoom.features.places) return;
+    if (activeRoom.places.length === 0) return;
+
+    const rtMembersForRoom = realtimeMembers.filter(
+      (m) => m.roomCode.toUpperCase() === activeRoom.code.toUpperCase()
+    );
+    const rtVotesForRoom = realtimeVotes.filter(
+      (v) => v.roomCode.toUpperCase() === activeRoom.code.toUpperCase()
+    );
+
+    let matchedPlaceId: string | null = null;
+
+    const onlineMembers = rtMembersForRoom.filter((m) => m.isOnline);
+    const targetMembers = onlineMembers.length >= 2 ? onlineMembers : rtMembersForRoom;
+
+    if (targetMembers.length >= 2) {
+      const requiredUids = targetMembers.map((m) => m.uid);
+      for (const place of activeRoom.places) {
+        const likerUids = new Set(
+          rtVotesForRoom
+            .filter((v) => v.placeId === place.id && v.vote === 'like')
+            .map((v) => v.uid)
+        );
+        if (requiredUids.every((uid) => likerUids.has(uid))) {
+          const matchKey = `${activeRoom.code}:${place.id}`;
+          if (!dismissedMatchKeysRef.current.has(matchKey)) {
+            matchedPlaceId = place.id;
+            dismissedMatchKeysRef.current.add(matchKey);
+            break;
+          }
+        }
+      }
+    } else if (activeRoom.members.length >= 2) {
+      for (const place of activeRoom.places) {
+        const allLiked = activeRoom.members.every((m) => m.placeVotes[place.id] === 'like');
+        if (allLiked) {
+          const matchKey = `${activeRoom.code}:${place.id}`;
+          if (!dismissedMatchKeysRef.current.has(matchKey)) {
+            matchedPlaceId = place.id;
+            dismissedMatchKeysRef.current.add(matchKey);
+            break;
+          }
+        }
+      }
+    }
+
+    if (matchedPlaceId) {
+      setActiveMatchPlaceId(matchedPlaceId);
+      const matchedPlace = activeRoom.places.find((p) => p.id === matchedPlaceId);
+      if (user && matchedPlace) {
+        void upsertUserRoomHistory({
+          uid: user.uid,
+          room: activeRoom,
+          role:
+            activeRoom.hostId === user.uid || activeRoom.ownerId === user.uid ? 'host' : 'member',
+          memberCount: Math.max(activeRoom.members.length, rtMembersForRoom.length),
+          matchedPlaceName: matchedPlace.name,
+          matchedPlaceMapsUrl: matchedPlace.googleMapsUrl,
+        });
+      }
+    }
+  }, [activeRoom, realtimeMembers, realtimeVotes, user]);
 
   const openAuthModal = useCallback((reason?: string, afterAuthAction?: () => void) => {
     setAuthModal({ open: true, reason, afterAuthAction });
@@ -225,22 +607,117 @@ export default function App() {
     [updateRoom]
   );
 
-  const handleCreateRoomSubmit = (params: {
+  // Auto-join & F5 recovery when a signed-in Google user opens a non-demo /room/:roomCode invite link
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      view.kind !== 'join' ||
+      !view.prefillCode ||
+      view.errorReason ||
+      isSampleRoomCode(view.prefillCode)
+    ) {
+      return;
+    }
+
+    const code = view.prefillCode.trim().toUpperCase();
+    const attemptKey = `${user.uid}:${code}`;
+    if (autoJoinAttemptedRef.current === attemptKey) return;
+    autoJoinAttemptedRef.current = attemptKey;
+
+    let cancelled = false;
+    setIsAutoJoiningRoom(true);
+
+    void (async () => {
+      try {
+        const target = await lookupRemoteRoom(code);
+        if (cancelled || !target || target.status !== 'active') return;
+
+        const displayName =
+          (profile?.displayName || user.displayName || 'Thành viên').trim().slice(0, 24) ||
+          'Thành viên';
+        const photoURL = profile?.photoURL || user.photoURL || '';
+
+        const existingMember = target.members.find((m) => m.userId === user.uid);
+        let memberId = existingMember?.id;
+        let nextRoom = target;
+
+        if (!existingMember) {
+          memberId = `member-${user.uid.slice(0, 8)}-${Date.now()}`;
+          const newMember: MemberRecord = {
+            id: memberId,
+            nickname: displayName,
+            userId: user.uid,
+            photoURL,
+            isOnline: true,
+            isHost: false,
+            joinedAt: new Date().toISOString(),
+            availableSlots: [],
+            hasSubmittedTime: false,
+            privateBudgetVnd: null,
+            placeVotes: {},
+          };
+          nextRoom = {
+            ...target,
+            members: [...target.members, newMember],
+          };
+          setRooms((prev) => ({ ...prev, [code]: nextRoom }));
+          void syncRoomWithAccount(nextRoom, 'participant', 'all');
+        }
+
+        if (memberId) {
+          setActiveMemberByRoom((prev) => ({ ...prev, [code]: memberId! }));
+        }
+
+        void upsertRealtimeRoomMember({
+          roomCode: code,
+          uid: user.uid,
+          displayName: existingMember?.nickname || displayName,
+          photoURL,
+          isOnline: true,
+          swipedCount: Object.keys(existingMember?.placeVotes ?? {}).length,
+        });
+        void upsertUserRoomHistory({
+          uid: user.uid,
+          room: nextRoom,
+          role: existingMember?.isHost || nextRoom.hostId === user.uid ? 'host' : 'member',
+          memberCount: nextRoom.members.length,
+        });
+
+        const firstStep = getEnabledSteps(nextRoom)[0];
+        if (!cancelled) {
+          setView({ kind: 'room', roomCode: code, step: firstStep });
+        }
+      } finally {
+        if (!cancelled) setIsAutoJoiningRoom(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, view, lookupRemoteRoom, profile?.displayName, profile?.photoURL, syncRoomWithAccount]);
+
+  const handleCreateRoomSubmit = async (params: {
     title: string;
     area: string;
     activities: ActivityType[];
+    priceTier: NonNullable<RoomFilters['priceTier']>;
     startDateIso: string;
     numDays: number;
     features: RoomFeatures;
     enableTripPlanner: boolean;
     hostNickname: string;
-  }): RoomData => {
-    const code = generateRoomCode(Object.keys(roomsRef.current));
-    const hostId = `member-${Date.now()}`;
+  }): Promise<RoomData> => {
+    const code = await generateUniqueRoomCode(Object.keys(roomsRef.current));
+    const hostMemberId = `member-${Date.now()}`;
+    const hostPhoto = profile?.photoURL || user?.photoURL || '';
     const hostMember: MemberRecord = {
-      id: hostId,
+      id: hostMemberId,
       nickname: params.hostNickname,
       userId: user?.uid,
+      photoURL: hostPhoto,
+      isOnline: true,
       isHost: true,
       joinedAt: new Date().toISOString(),
       availableSlots: [],
@@ -252,19 +729,63 @@ export default function App() {
     const safeActivities: ActivityType[] =
       params.activities.length > 0 ? params.activities : ['Ăn uống'];
 
+    // Ensure latest published places from Supabase are loaded before freezing placeIds
+    let catalogPlaces = publicCatalogRef.current?.places ?? [];
+    if (catalogPlaces.length === 0) {
+      const freshCatalog = await fetchPublicCatalog();
+      if (freshCatalog) {
+        publicCatalogRef.current = freshCatalog;
+        catalogPlaces = freshCatalog.places;
+      }
+    }
+
+    const matchedPlaces = params.features.places
+      ? (() => {
+          const livePlaces = selectCatalogPlacesForRoom(
+            catalogPlaces,
+            params.area,
+            safeActivities,
+            12,
+            params.priceTier
+          );
+          if (livePlaces.length >= 6) return livePlaces;
+          const fallback = buildPlacesForCustomRoom(params.area, safeActivities);
+          const seenNames = new Set(livePlaces.map((p) => p.name.trim().toLowerCase()));
+          const merged = [...livePlaces];
+          for (const item of fallback) {
+            if (merged.length >= 12) break;
+            if (!seenNames.has(item.name.trim().toLowerCase())) {
+              seenNames.add(item.name.trim().toLowerCase());
+              merged.push(item);
+            }
+          }
+          return merged;
+        })()
+      : [];
+
+    const frozenPlaceIds = matchedPlaces.map((p) => p.supabasePlaceId || p.id);
+
     const newRoom: RoomData = {
       code,
+      roomCode: code,
+      hostId: user?.uid,
+      ownerId: user?.uid,
       title: params.title,
       area: params.area,
+      filters: {
+        area: params.area,
+        categories: safeActivities,
+        priceTier: params.priceTier,
+      },
+      placeIds: frozenPlaceIds,
+      roomPhase: 'waiting',
       activity: safeActivities[0],
       activities: safeActivities,
       enableTimeStep: params.features.time,
       enableTripPlanner: params.enableTripPlanner,
       features: { ...params.features },
       days: buildRoomDays(params.startDateIso, params.numDays),
-      places: params.features.places
-        ? buildPlacesForCustomRoom(params.area, safeActivities)
-        : [],
+      places: matchedPlaces,
       members: [hostMember],
       isLocked: false,
       isDemo: false,
@@ -272,14 +793,27 @@ export default function App() {
       confirmedPlan: null,
       tripPlanner: null,
       createdAt: new Date().toISOString(),
-      ownerId: user?.uid,
     };
 
     setRooms((prev) => ({ ...prev, [code]: newRoom }));
-    setActiveMemberByRoom((prev) => ({ ...prev, [code]: hostId }));
+    setActiveMemberByRoom((prev) => ({ ...prev, [code]: hostMemberId }));
 
     if (user) {
       void syncRoomWithAccount(newRoom, 'creator', 'all');
+      void upsertRealtimeRoomMember({
+        roomCode: code,
+        uid: user.uid,
+        displayName: params.hostNickname,
+        photoURL: hostPhoto,
+        isOnline: true,
+        swipedCount: 0,
+      });
+      void upsertUserRoomHistory({
+        uid: user.uid,
+        room: newRoom,
+        role: 'host',
+        memberCount: 1,
+      });
     }
 
     return newRoom;
@@ -445,10 +979,13 @@ export default function App() {
     }
 
     const newMemberId = `member-${Date.now()}`;
+    const photoURL = profile?.photoURL || user?.photoURL || '';
     const newMember: MemberRecord = {
       id: newMemberId,
       nickname: nickname.trim(),
       userId: user?.uid,
+      photoURL,
+      isOnline: true,
       isHost: false,
       joinedAt: new Date().toISOString(),
       availableSlots: [],
@@ -467,6 +1004,20 @@ export default function App() {
 
     if (user && !updatedRoom.isDemo) {
       void syncRoomWithAccount(updatedRoom, 'participant', 'all');
+      void upsertRealtimeRoomMember({
+        roomCode,
+        uid: user.uid,
+        displayName: nickname.trim(),
+        photoURL,
+        isOnline: true,
+        swipedCount: 0,
+      });
+      void upsertUserRoomHistory({
+        uid: user.uid,
+        room: updatedRoom,
+        role: 'member',
+        memberCount: updatedRoom.members.length,
+      });
     }
 
     const firstStep = getEnabledSteps(updatedRoom)[0];
@@ -482,16 +1033,31 @@ export default function App() {
     const chosen = target.members.find((m) => m.id === memberId);
 
     if (user && !target.isDemo && chosen) {
+      const photoURL = profile?.photoURL || user.photoURL || '';
       if (!chosen.userId) {
         nextRoom = {
           ...target,
           members: target.members.map((m) =>
-            m.id === memberId ? { ...m, userId: user.uid } : m
+            m.id === memberId ? { ...m, userId: user.uid, photoURL, isOnline: true } : m
           ),
         };
         setRooms((prev) => ({ ...prev, [roomCode]: nextRoom }));
       }
       void syncRoomWithAccount(nextRoom, chosen.isHost ? 'creator' : 'participant', 'all');
+      void upsertRealtimeRoomMember({
+        roomCode,
+        uid: user.uid,
+        displayName: chosen.nickname,
+        photoURL,
+        isOnline: true,
+        swipedCount: Object.keys(chosen.placeVotes).length,
+      });
+      void upsertUserRoomHistory({
+        uid: user.uid,
+        room: nextRoom,
+        role: chosen.isHost ? 'host' : 'member',
+        memberCount: nextRoom.members.length,
+      });
     }
 
     setActiveMemberByRoom((prev) => ({ ...prev, [roomCode]: memberId }));
@@ -536,25 +1102,73 @@ export default function App() {
           />
         )}
 
-        {view.kind === 'create' && (
-          <CreateRoomView
-            onCreateRoomSubmit={handleCreateRoomSubmit}
-            onEnterRoom={handleEnterRoom}
-            onBackHome={() => setView({ kind: 'home' })}
-          />
-        )}
+        {view.kind === 'create' &&
+          (!authReady ? (
+            <main className="max-w-lg mx-auto px-4 py-20 flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+            </main>
+          ) : !user ? (
+            <GoogleAuthGate
+              title="Đăng nhập với Google để tiếp tục"
+              description="Đăng nhập bằng tài khoản Google để tạo phòng nhóm realtime, chia sẻ link mời bạn bè và tự động lưu lịch sử Chốt Kèo."
+              badgeText="Tạo phòng nhóm"
+              onSuccess={() => savePendingAuthAction(null)}
+              onBackHome={() => {
+                savePendingAuthAction(null);
+                setView({ kind: 'home' });
+              }}
+              onOpenDemo={() => {
+                savePendingAuthAction(null);
+                setView({ kind: 'join', prefillCode: DEMO_ROOM_CODE });
+              }}
+            />
+          ) : (
+            <CreateRoomView
+              onCreateRoomSubmit={handleCreateRoomSubmit}
+              onEnterRoom={handleEnterRoom}
+              onBackHome={() => setView({ kind: 'home' })}
+            />
+          ))}
 
-        {view.kind === 'join' && (
-          <JoinRoomView
-            rooms={rooms}
-            prefillCode={view.prefillCode}
-            initialError={view.errorReason}
-            onLookupRemoteRoom={lookupRemoteRoom}
-            onJoinAsNewMember={handleJoinAsNewMember}
-            onJoinAsExistingMember={handleJoinAsExistingMember}
-            onBackHome={() => setView({ kind: 'home' })}
-          />
-        )}
+        {view.kind === 'join' &&
+          (isAutoJoiningRoom ||
+          (view.prefillCode && !isSampleRoomCode(view.prefillCode) && !authReady) ? (
+            <main className="max-w-lg mx-auto px-4 py-20 flex flex-col items-center justify-center gap-3 text-center">
+              <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+              <p className="text-sm font-medium text-slate-600">
+                Đang kết nối vào phòng nhóm realtime...
+              </p>
+            </main>
+          ) : view.prefillCode && !isSampleRoomCode(view.prefillCode) && !user ? (
+            <GoogleAuthGate
+              title="Đăng nhập với Google để vào phòng"
+              description="Bạn vừa mở link mời tham gia phòng nhóm Chốt Kèo. Đăng nhập bằng Google để đồng bộ lượt quẹt và nhận thông báo chốt kèo realtime cùng cả nhóm."
+              badgeText={`Phòng ${view.prefillCode.toUpperCase()}`}
+              onSuccess={() => savePendingAuthAction(null)}
+              onBackHome={() => {
+                savePendingAuthAction(null);
+                setView({ kind: 'home' });
+              }}
+              onOpenDemo={() => {
+                savePendingAuthAction(null);
+                setView({ kind: 'join', prefillCode: DEMO_ROOM_CODE });
+              }}
+            />
+          ) : (
+            <JoinRoomView
+              rooms={rooms}
+              prefillCode={view.prefillCode}
+              initialError={view.errorReason}
+              onLookupRemoteRoom={lookupRemoteRoom}
+              onRequireAuthForRoom={(roomCode) => {
+                savePendingAuthAction({ kind: 'join-invite', roomCode });
+                setView({ kind: 'join', prefillCode: roomCode });
+              }}
+              onJoinAsNewMember={handleJoinAsNewMember}
+              onJoinAsExistingMember={handleJoinAsExistingMember}
+              onBackHome={() => setView({ kind: 'home' })}
+            />
+          ))}
 
         {view.kind === 'profile' && (
           <ProfileView
@@ -574,6 +1188,25 @@ export default function App() {
             currentMember={currentMember}
             activeStep={view.step}
             activePlannerTab={view.plannerTab || 'itinerary'}
+            realtimeMembers={realtimeMembers}
+            realtimeVotes={realtimeVotes}
+            onStartSwiping={() => {
+              if (!activeRoom.isDemo) {
+                updateRoom(activeRoom.code, (room) => ({
+                  ...room,
+                  roomPhase: 'swiping',
+                }));
+                void updateRealtimeRoomPhase(activeRoom.code, 'swiping');
+              }
+              if (activeRoom.features.places) {
+                setView({
+                  kind: 'room',
+                  roomCode: activeRoom.code,
+                  step: 'places',
+                  plannerTab: view.plannerTab,
+                });
+              }
+            }}
             onChangeStep={(step) =>
               setView({
                 kind: 'room',
@@ -621,24 +1254,61 @@ export default function App() {
             }}
             onVotePlace={(placeId: string, vote: PlaceVoteValue) => {
               if (activeRoom.isLocked) return;
+              const nextVotes = {
+                ...currentMember.placeVotes,
+                [placeId]: vote,
+              };
+              const nextSwipedCount = Object.keys(nextVotes).length;
+
               updateCurrentMember(activeRoom.code, currentMember.id, (member) => ({
                 ...member,
-                placeVotes: {
-                  ...member.placeVotes,
-                  [placeId]: vote,
-                },
+                placeVotes: nextVotes,
               }));
+
+              if (!activeRoom.isDemo && user) {
+                void upsertRealtimeRoomVote({
+                  roomCode: activeRoom.code,
+                  placeId,
+                  uid: user.uid,
+                  displayName: currentMember.nickname,
+                  photoURL: profile?.photoURL || user.photoURL || '',
+                  vote,
+                  swipedCount: nextSwipedCount,
+                });
+
+                if (
+                  activeRoom.roomPhase === 'waiting' &&
+                  (currentMember.isHost || activeRoom.hostId === user.uid)
+                ) {
+                  updateRoom(activeRoom.code, (room) => ({
+                    ...room,
+                    roomPhase: 'swiping',
+                  }));
+                  void updateRealtimeRoomPhase(activeRoom.code, 'swiping');
+                }
+              }
             }}
             onClearPlaceVote={(placeId: string) => {
               if (activeRoom.isLocked) return;
-              updateCurrentMember(activeRoom.code, currentMember.id, (member) => {
-                const next = { ...member.placeVotes };
-                delete next[placeId];
-                return {
-                  ...member,
-                  placeVotes: next,
-                };
-              });
+              const nextVotes = { ...currentMember.placeVotes };
+              delete nextVotes[placeId];
+              const nextSwipedCount = Object.keys(nextVotes).length;
+
+              updateCurrentMember(activeRoom.code, currentMember.id, (member) => ({
+                ...member,
+                placeVotes: nextVotes,
+              }));
+
+              if (!activeRoom.isDemo && user) {
+                void deleteRealtimeRoomVote({
+                  roomCode: activeRoom.code,
+                  placeId,
+                  uid: user.uid,
+                  displayName: currentMember.nickname,
+                  photoURL: profile?.photoURL || user.photoURL || '',
+                  swipedCount: nextSwipedCount,
+                });
+              }
             }}
             onToggleLock={() => {
               updateRoom(activeRoom.code, (room) => ({
@@ -650,15 +1320,35 @@ export default function App() {
               updateRoom(activeRoom.code, (room) => ({
                 ...room,
                 isLocked: true,
+                roomPhase: 'completed',
                 confirmedPlan: plan,
               }));
+              if (!activeRoom.isDemo && user) {
+                void updateRealtimeRoomPhase(activeRoom.code, 'completed');
+                void upsertUserRoomHistory({
+                  uid: user.uid,
+                  room: { ...activeRoom, roomPhase: 'completed', confirmedPlan: plan },
+                  role:
+                    activeRoom.hostId === user.uid || activeRoom.ownerId === user.uid
+                      ? 'host'
+                      : 'member',
+                  memberCount: Math.max(activeRoom.members.length, realtimeMembers.length),
+                  matchedPlaceName:
+                    plan.selectedPlaces?.[0]?.name || plan.placeName || undefined,
+                  matchedPlaceMapsUrl: plan.selectedPlaces?.[0]?.googleMapsUrl || undefined,
+                });
+              }
             }}
             onClearConfirmedPlan={() => {
               updateRoom(activeRoom.code, (room) => ({
                 ...room,
                 isLocked: false,
+                roomPhase: 'swiping',
                 confirmedPlan: null,
               }));
+              if (!activeRoom.isDemo && user) {
+                void updateRealtimeRoomPhase(activeRoom.code, 'swiping');
+              }
             }}
             onStartTripPlanner={() => handleStartTripPlanner(activeRoom.code, 'itinerary')}
             onUpdateTripPlanner={(updater) => handleUpdateTripPlanner(activeRoom.code, updater)}
@@ -703,6 +1393,61 @@ export default function App() {
       {showShareModal && activeRoom && (
         <ShareRoomModal room={activeRoom} onClose={() => setShowShareModal(false)} />
       )}
+
+      {activeMatchPlaceId &&
+        activeRoom &&
+        (() => {
+          const matchedPlace = activeRoom.places.find((p) => p.id === activeMatchPlaceId);
+          if (!matchedPlace) return null;
+
+          const rtPhotoByUid = new Map<string, string>();
+          for (const rtMember of realtimeMembers) {
+            if (rtMember.photoURL) {
+              rtPhotoByUid.set(rtMember.uid, rtMember.photoURL);
+            }
+          }
+
+          const likers: MatchedLiker[] = [];
+          const seenKeys = new Set<string>();
+          for (const vote of realtimeVotes) {
+            if (vote.placeId !== matchedPlace.id || vote.vote !== 'like') continue;
+            if (seenKeys.has(vote.uid)) continue;
+            seenKeys.add(vote.uid);
+            likers.push({
+              key: vote.uid,
+              name: vote.displayName,
+              photoURL: vote.photoURL || rtPhotoByUid.get(vote.uid) || '',
+            });
+          }
+          for (const member of activeRoom.members) {
+            if (member.placeVotes[matchedPlace.id] !== 'like') continue;
+            const k = member.userId || member.id;
+            if (seenKeys.has(k)) continue;
+            seenKeys.add(k);
+            likers.push({
+              key: k,
+              name: member.nickname,
+              photoURL: member.photoURL || (member.userId ? rtPhotoByUid.get(member.userId) || '' : ''),
+            });
+          }
+
+          return (
+            <RealtimeMatchModal
+              roomCode={activeRoom.code}
+              place={matchedPlace}
+              likers={likers}
+              onViewLeaderboard={() => {
+                setActiveMatchPlaceId(null);
+                setView({
+                  kind: 'room',
+                  roomCode: activeRoom.code,
+                  step: 'results',
+                });
+              }}
+              onDismiss={() => setActiveMatchPlaceId(null)}
+            />
+          );
+        })()}
 
       {authModal.open && (
         <AuthModal

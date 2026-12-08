@@ -13,6 +13,8 @@ import {
   MemberRecord,
   PlaceVoteValue,
   PlannerTabId,
+  RealtimeRoomMember,
+  RealtimeRoomVote,
   RoomData,
   RoomStepId,
   TripPlannerData,
@@ -22,6 +24,7 @@ import {
   getMemberCompletionCount,
   getStepLabel,
 } from '../utils/calculations';
+import { RealtimeGroupBar } from './RealtimeGroupBar';
 import { PlaceSwipeStep } from './steps/PlaceSwipeStep';
 import { PrivateBudgetStep } from './steps/PrivateBudgetStep';
 import { ResultsDashboardStep } from './steps/ResultsDashboardStep';
@@ -33,6 +36,9 @@ interface RoomWorkspaceProps {
   currentMember: MemberRecord;
   activeStep: RoomStepId;
   activePlannerTab: PlannerTabId;
+  realtimeMembers?: RealtimeRoomMember[];
+  realtimeVotes?: RealtimeRoomVote[];
+  onStartSwiping?: () => void;
   onChangeStep: (step: RoomStepId) => void;
   onChangePlannerTab: (tab: PlannerTabId) => void;
   onToggleSlot: (slotKey: string) => void;
@@ -55,6 +61,9 @@ export function RoomWorkspace({
   currentMember,
   activeStep,
   activePlannerTab,
+  realtimeMembers = [],
+  realtimeVotes = [],
+  onStartSwiping,
   onChangeStep,
   onChangePlannerTab,
   onToggleSlot,
@@ -138,6 +147,16 @@ export function RoomWorkspace({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-14">
+      {!room.isDemo && (
+        <RealtimeGroupBar
+          room={room}
+          currentMember={currentMember}
+          realtimeMembers={realtimeMembers}
+          realtimeVotes={realtimeVotes}
+          onStartSwiping={onStartSwiping}
+        />
+      )}
+
       {/* Adaptive Stepper + Member Identity Strip */}
       <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:p-4 mb-6 space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -184,28 +203,47 @@ export function RoomWorkspace({
             })}
           </nav>
 
-          {/* Current Member + Quick Switcher for Prototype Testing */}
+          {/* Current Member Identity (Prototype Switcher ONLY in Demo Room) */}
           <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 text-xs text-slate-600">
-            <div className="inline-flex items-center gap-1.5">
-              <UserCircle2 className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>Đang nhập với tên:</span>
-              <label htmlFor="member-switcher" className="sr-only">
-                Chuyển thành viên thử nghiệm
-              </label>
-              <select
-                id="member-switcher"
-                value={currentMember.id}
-                onChange={(e) => onSwitchMember(e.target.value)}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
-              >
-                {room.members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.nickname}
-                    {m.isHost ? ' (Tạo phòng)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {room.isDemo ? (
+              <div className="inline-flex items-center gap-1.5">
+                <UserCircle2 className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>Đang nhập với tên:</span>
+                <label htmlFor="member-switcher" className="sr-only">
+                  Chuyển thành viên thử nghiệm
+                </label>
+                <select
+                  id="member-switcher"
+                  value={currentMember.id}
+                  onChange={(e) => onSwitchMember(e.target.value)}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  {room.members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.nickname}
+                      {m.isHost ? ' (Tạo phòng)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-2">
+                {currentMember.photoURL ? (
+                  <img
+                    src={currentMember.photoURL}
+                    alt={currentMember.nickname}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <UserCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
+                )}
+                <span className="font-semibold text-slate-900">
+                  {currentMember.nickname}
+                  {currentMember.isHost ? ' (Chủ phòng)' : ''}
+                </span>
+              </div>
+            )}
 
             <span className="font-mono font-semibold text-slate-700 tabular-nums">
               {completedMembers}/{totalMembers} xong
@@ -258,6 +296,8 @@ export function RoomWorkspace({
             currentMember={currentMember}
             stepNumber={stepNumber}
             prevStepLabel={prevStepId ? getStepLabel(prevStepId) : undefined}
+            realtimeMembers={realtimeMembers}
+            realtimeVotes={realtimeVotes}
             onVotePlace={onVotePlace}
             onClearPlaceVote={onClearPlaceVote}
             onPrevStep={prevStepId ? () => onChangeStep(prevStepId) : undefined}
@@ -271,13 +311,15 @@ export function RoomWorkspace({
             room={room}
             currentMember={currentMember}
             stepNumber={stepNumber}
+            realtimeMembers={realtimeMembers}
+            realtimeVotes={realtimeVotes}
             onJumpToStep={onChangeStep}
             onToggleLock={onToggleLock}
             onConfirmPlan={onConfirmPlan}
             onClearConfirmedPlan={onClearConfirmedPlan}
             onStartTripPlanner={room.enableTripPlanner ? onStartTripPlanner : undefined}
             onSwitchToHost={
-              hostMember && hostMember.id !== currentMember.id
+              room.isDemo && hostMember && hostMember.id !== currentMember.id
                 ? () => onSwitchMember(hostMember.id)
                 : undefined
             }

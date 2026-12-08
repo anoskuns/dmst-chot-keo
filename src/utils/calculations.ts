@@ -480,19 +480,49 @@ export function buildShareSummaryText(
 }
 
 export function buildInviteLink(roomCode: string): string {
-  if (typeof window === 'undefined') return `https://chotkeo.app/?room=${roomCode}`;
-  const url = new URL(window.location.href);
-  url.searchParams.set('room', roomCode);
-  return url.toString();
+  const safeCode = encodeURIComponent(roomCode.trim().toUpperCase());
+  if (typeof window === 'undefined') return `https://chotkeo.app/room/${safeCode}`;
+  return `${window.location.origin}/room/${safeCode}`;
+}
+
+export async function shareInviteLink(params: {
+  title: string;
+  roomCode: string;
+  area?: string;
+}): Promise<{ ok: boolean; shared: boolean; message: string }> {
+  const url = buildInviteLink(params.roomCode);
+  const text = `Cùng quẹt chọn địa điểm & chốt kèo "${params.title}"${params.area ? ` tại ${params.area}` : ''} (Mã phòng: ${params.roomCode})`;
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: `Chốt Kèo — ${params.title}`,
+        text,
+        url,
+      });
+      return { ok: true, shared: true, message: 'Đã mở hộp thoại chia sẻ.' };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: true, shared: false, message: '' };
+      }
+    }
+  }
+
+  const copied = await copyToClipboard(url);
+  return { ok: copied.ok, shared: false, message: copied.message };
 }
 
 export function extractRoomCode(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
   try {
-    if (trimmed.includes('://') || trimmed.includes('room=')) {
-      const normalized = trimmed.startsWith('http') ? trimmed : `https://example.com/${trimmed}`;
+    if (trimmed.includes('://') || trimmed.includes('room=') || trimmed.includes('/room/')) {
+      const normalized = trimmed.startsWith('http')
+        ? trimmed
+        : `https://example.com/${trimmed.replace(/^\/+/, '')}`;
       const url = new URL(normalized);
+      const pathMatch = url.pathname.match(/^\/room\/([a-zA-Z0-9_-]{2,32})\/?$/i);
+      if (pathMatch?.[1]) return decodeURIComponent(pathMatch[1]).trim().toUpperCase();
       const fromQuery = url.searchParams.get('room');
       if (fromQuery) return fromQuery.trim().toUpperCase();
     }

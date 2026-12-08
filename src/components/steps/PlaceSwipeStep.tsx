@@ -11,12 +11,15 @@ import {
   PlayCircle,
   RotateCcw,
   Shuffle,
+  Trophy,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   MemberRecord,
   PlaceVoteValue,
+  RealtimeRoomMember,
+  RealtimeRoomVote,
   RoomData,
   SwipeCardStyle,
 } from '../../types/room';
@@ -25,6 +28,7 @@ import {
   calculatePlaceSummary,
   formatPriceRange,
 } from '../../utils/calculations';
+import { trackPlaceAnalyticsEvent } from '../../services/publicCatalogService';
 import { PlaceImage } from '../PlaceImage';
 import { PlaceSwipeCard } from '../PlaceSwipeCard';
 
@@ -33,11 +37,20 @@ interface PlaceSwipeStepProps {
   currentMember: MemberRecord;
   stepNumber: number;
   prevStepLabel?: string;
+  realtimeMembers?: RealtimeRoomMember[];
+  realtimeVotes?: RealtimeRoomVote[];
   onVotePlace: (placeId: string, vote: PlaceVoteValue) => void;
   onClearPlaceVote: (placeId: string) => void;
   onPrevStep?: () => void;
   onNextStep: () => void;
   onRequireAuth?: () => void;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CK';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 function shuffleIds(ids: string[]): string[] {
@@ -54,6 +67,8 @@ export function PlaceSwipeStep({
   currentMember,
   stepNumber,
   prevStepLabel,
+  realtimeMembers = [],
+  realtimeVotes = [],
   onVotePlace,
   onClearPlaceVote,
   onPrevStep,
@@ -62,22 +77,64 @@ export function PlaceSwipeStep({
 }: PlaceSwipeStepProps) {
   const { user, isFavorited, toggleFavorite } = useAuth();
   const [cardStyle, setCardStyle] = useState<SwipeCardStyle>('static');
+  const [sidebarTab, setSidebarTab] = useState<'mine' | 'leaderboard'>('mine');
   const [historyIds, setHistoryIds] = useState<string[]>([]);
   const [reviewPlaceId, setReviewPlaceId] = useState<string | null>(null);
   const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
-  const [deckOrder, setDeckOrder] = useState<string[]>(() =>
-    shuffleIds(room.places.map((p) => p.id))
-  );
+  const [deckOrder, setDeckOrder] = useState<string[]>(() => {
+    const ids = room.places.map((p) => p.id);
+    return room.isDemo ? shuffleIds(ids) : ids;
+  });
 
   useEffect(() => {
-    setDeckOrder(shuffleIds(room.places.map((p) => p.id)));
+    const ids = room.places.map((p) => p.id);
+    setDeckOrder(room.isDemo ? shuffleIds(ids) : ids);
     setReviewPlaceId(null);
     setHistoryIds([]);
     setExitDirection(null);
-  }, [room.code]);
+  }, [room.code, room.isDemo]);
 
   const budgetSummary = calculateBudgetSummary(room);
   const placeSummary = calculatePlaceSummary(room, budgetSummary);
+
+  const likersByPlaceId = useMemo(() => {
+    const photoByUid = new Map<string, string>();
+    for (const rm of realtimeMembers) {
+      if (rm.photoURL) photoByUid.set(rm.uid, rm.photoURL);
+    }
+
+    const map = new Map<string, Array<{ key: string; name: string; photoURL: string }>>();
+    for (const place of room.places) {
+      const seen = new Set<string>();
+      const list: Array<{ key: string; name: string; photoURL: string }> = [];
+
+      for (const vote of realtimeVotes) {
+        if (vote.placeId !== place.id || vote.vote !== 'like') continue;
+        if (seen.has(vote.uid)) continue;
+        seen.add(vote.uid);
+        list.push({
+          key: vote.uid,
+          name: vote.displayName,
+          photoURL: vote.photoURL || photoByUid.get(vote.uid) || '',
+        });
+      }
+
+      for (const member of room.members) {
+        if (member.placeVotes[place.id] !== 'like') continue;
+        const k = member.userId || member.id;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        list.push({
+          key: k,
+          name: member.nickname,
+          photoURL: member.photoURL || (member.userId ? photoByUid.get(member.userId) || '' : ''),
+        });
+      }
+
+      map.set(place.id, list);
+    }
+    return map;
+  }, [room.places, room.members, realtimeMembers, realtimeVotes]);
 
   const orderedPlaces = useMemo(() => {
     const map = new Map(room.places.map((p) => [p.id, p]));
@@ -107,8 +164,26 @@ export function PlaceSwipeStep({
     ? placeSummary.ranked.find((r) => r.place.id === activePlace.id)
     : null;
 
+  // Record real place_impression when a Supabase place enters the top of the deck
+  useEffect(() => {
+    if (!activePlace?.supabasePlaceId) return;
+    trackPlaceAnalyticsEvent({
+      placeId: activePlace.supabasePlaceId,
+      eventType: 'place_impression',
+      roomId: room.isDemo ? null : room.code,
+    });
+  }, [activePlace?.supabasePlaceId, room.code, room.isDemo]);
+
   const handleCardVote = (placeId: string, vote: PlaceVoteValue) => {
     if (room.isLocked) return;
+    const votedTarget = room.places.find((p) => p.id === placeId);
+    if (votedTarget?.supabasePlaceId) {
+      trackPlaceAnalyticsEvent({
+        placeId: votedTarget.supabasePlaceId,
+        eventType: vote === 'like' ? 'place_like' : 'place_skip',
+        roomId: room.isDemo ? null : room.code,
+      });
+    }
     setExitDirection(vote);
     onVotePlace(placeId, vote);
     setHistoryIds((prev) => [...prev.filter((id) => id !== placeId), placeId]);
@@ -294,6 +369,15 @@ export function PlaceSwipeStep({
                           roomCode: room.isDemo ? '' : room.code,
                         });
                       }}
+                      onOpenMap={() => {
+                        if (activePlace.supabasePlaceId) {
+                          trackPlaceAnalyticsEvent({
+                            placeId: activePlace.supabasePlaceId,
+                            eventType: 'place_open_map',
+                            roomId: room.isDemo ? null : room.code,
+                          });
+                        }
+                      }}
                       onVote={(vote) => handleCardVote(activePlace.id, vote)}
                     />
                   </AnimatePresence>
@@ -353,16 +437,137 @@ export function PlaceSwipeStep({
           )}
         </div>
 
-        {/* Right: Spoiler-Free "Lựa chọn của bạn" */}
+        {/* Right: My Choices + Live Group Leaderboard */}
         <aside className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">Lựa chọn của bạn</h3>
-            <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
-              {votedCount}/{totalPlaces}
-            </span>
-          </div>
+          {!room.isDemo ? (
+            <div className="flex items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label="Chế độ danh sách"
+                className="inline-flex items-center p-1 bg-slate-100 rounded-xl"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === 'mine'}
+                  onClick={() => setSidebarTab('mine')}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                    sidebarTab === 'mine'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Lựa chọn của bạn ({votedCount}/{totalPlaces})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === 'leaderboard'}
+                  onClick={() => setSidebarTab('leaderboard')}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-all whitespace-nowrap ${
+                    sidebarTab === 'leaderboard'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5 text-orange-600" />
+                  <span>Xếp hạng nhóm</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Lựa chọn của bạn</h3>
+              <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
+                {votedCount}/{totalPlaces}
+              </span>
+            </div>
+          )}
 
-          {votedPlaces.length === 0 ? (
+          {!room.isDemo && sidebarTab === 'leaderboard' ? (
+            placeSummary.ranked.filter((r) => r.likes > 0).length === 0 ? (
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-7 text-center text-sm text-slate-500">
+                Chưa có lượt thích nào từ nhóm. Quẹt phải để khởi động bảng xếp hạng!
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {placeSummary.ranked
+                  .filter((r) => r.likes > 0)
+                  .slice(0, 8)
+                  .map((item) => {
+                    const likers = likersByPlaceId.get(item.place.id) ?? [];
+                    return (
+                      <div
+                        key={item.place.id}
+                        className="py-3 first:pt-1 last:pb-1 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 flex items-start gap-2.5">
+                          <span
+                            className={`text-xs font-mono font-bold tabular-nums w-5 pt-1 shrink-0 ${
+                              item.rank === 1 ? 'text-orange-600' : 'text-slate-400'
+                            }`}
+                          >
+                            #{item.rank}
+                          </span>
+                          <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                            <PlaceImage place={item.place} className="w-full h-full" />
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {item.place.name}
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <div className="flex -space-x-1.5 shrink-0">
+                                {likers.slice(0, 4).map((liker) =>
+                                  liker.photoURL ? (
+                                    <img
+                                      key={liker.key}
+                                      src={liker.photoURL}
+                                      alt={liker.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-4 h-4 rounded-full object-cover border border-white"
+                                    />
+                                  ) : (
+                                    <span
+                                      key={liker.key}
+                                      className="w-4 h-4 rounded-full bg-orange-100 text-orange-700 text-[8px] font-bold inline-flex items-center justify-center border border-white"
+                                    >
+                                      {getInitials(liker.name)}
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                              <span className="text-[11px] font-mono font-semibold text-orange-600 tabular-nums">
+                                {item.likes} thích
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <a
+                          href={item.place.googleMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            if (item.place.supabasePlaceId) {
+                              trackPlaceAnalyticsEvent({
+                                placeId: item.place.supabasePlaceId,
+                                eventType: 'place_open_map',
+                                roomId: room.code,
+                              });
+                            }
+                          }}
+                          aria-label={`Mở Google Maps ${item.place.name}`}
+                          className="min-w-[36px] min-h-[36px] rounded-lg text-slate-500 hover:text-orange-600 hover:bg-orange-50 inline-flex items-center justify-center transition-colors shrink-0"
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </a>
+                      </div>
+                    );
+                  })}
+              </div>
+            )
+          ) : votedPlaces.length === 0 ? (
             <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-7 text-center text-sm text-slate-500">
               Chưa chọn quán nào
             </div>
@@ -402,6 +607,15 @@ export function PlaceSwipeStep({
                         href={place.googleMapsUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => {
+                          if (place.supabasePlaceId) {
+                            trackPlaceAnalyticsEvent({
+                              placeId: place.supabasePlaceId,
+                              eventType: 'place_open_map',
+                              roomId: room.isDemo ? null : room.code,
+                            });
+                          }
+                        }}
                         aria-label={`Maps ${place.name}`}
                         className="min-w-[36px] min-h-[36px] rounded-lg text-slate-500 hover:text-orange-600 hover:bg-orange-50 inline-flex items-center justify-center transition-colors"
                       >
@@ -411,7 +625,7 @@ export function PlaceSwipeStep({
                       <button
                         type="button"
                         disabled={room.isLocked}
-                        onClick={() => onVotePlace(place.id, isLike ? 'skip' : 'like')}
+                        onClick={() => handleCardVote(place.id, isLike ? 'skip' : 'like')}
                         className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
                           isLike
                             ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'

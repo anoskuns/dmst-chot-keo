@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { Check, Copy, Share2, X } from 'lucide-react';
 import { RoomData } from '../types/room';
-import { buildInviteLink, copyToClipboard } from '../utils/calculations';
+import { buildInviteLink, copyToClipboard, shareInviteLink } from '../utils/calculations';
 
 interface ShareRoomModalProps {
   room: RoomData;
@@ -11,7 +11,7 @@ interface ShareRoomModalProps {
 export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
   const inviteLink = buildInviteLink(room.code);
   const [feedback, setFeedback] = useState<{
-    target: 'code' | 'link';
+    target: 'code' | 'link' | 'share';
     ok: boolean;
     message: string;
   } | null>(null);
@@ -19,6 +19,17 @@ export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
   const handleCopy = async (target: 'code' | 'link', value: string) => {
     const res = await copyToClipboard(value);
     setFeedback({ target, ...res });
+  };
+
+  const handleShare = async () => {
+    const res = await shareInviteLink({
+      title: room.title,
+      roomCode: room.code,
+      area: room.area,
+    });
+    if (res.message) {
+      setFeedback({ target: 'share', ok: res.ok, message: res.message });
+    }
   };
 
   return (
@@ -94,6 +105,14 @@ export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
                 )}
                 <span>Sao chép link</span>
               </button>
+              <button
+                type="button"
+                onClick={() => void handleShare()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Chia sẻ</span>
+              </button>
             </div>
           </div>
 
@@ -108,7 +127,9 @@ export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
         </div>
 
         <p className="text-xs text-slate-500">
-          Prototype lưu cục bộ trong phiên trình duyệt này.
+          {room.isDemo
+            ? 'Phòng mẫu để trải nghiệm nhanh luồng chọn giờ, ngân sách và quẹt địa điểm.'
+            : 'Link mời hỗ trợ mở trực tiếp và đồng bộ lượt quẹt realtime cùng cả nhóm.'}
         </p>
       </div>
     </div>

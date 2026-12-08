@@ -35,8 +35,21 @@ export interface PlaceVideoReview {
   captions: string[];
 }
 
+export interface PlaceRealVideo {
+  id: string;
+  title: string;
+  sourceType: 'tiktok' | 'uploaded';
+  sourceUrl: string;
+  embedUrl: string;
+  thumbnailUrl: string;
+  aspectRatio: 'landscape' | 'portrait' | 'square';
+  description: string;
+}
+
 export interface PlaceOption {
   id: string;
+  /** Original UUID from public.places when loaded from Supabase (used for place_analytics) */
+  supabasePlaceId?: string;
   name: string;
   category: ActivityType;
   area: string;
@@ -47,6 +60,10 @@ export interface PlaceOption {
   tags: string[];
   googleMapsUrl: string;
   videoReview: PlaceVideoReview;
+  /** Real published videos managed in Admin Dashboard */
+  realVideos?: PlaceRealVideo[];
+  /** Multiple uploaded photos managed in Admin Dashboard */
+  galleryImages?: string[];
   imageUrl: string;
   fallbackTone: 'orange' | 'emerald' | 'sky' | 'amber' | 'rose' | 'indigo';
 }
@@ -55,6 +72,8 @@ export interface MemberRecord {
   id: string;
   userId?: string;
   nickname: string;
+  photoURL?: string;
+  isOnline?: boolean;
   isHost: boolean;
   isDemoSample?: boolean;
   joinedAt: string;
@@ -65,6 +84,50 @@ export interface MemberRecord {
   privateBudgetVnd: number | null;
   /** Map of placeId -> 'like' | 'skip'. Unvoted places are omitted. */
   placeVotes: Record<string, PlaceVoteValue>;
+}
+
+export type RoomPhase = 'waiting' | 'swiping' | 'completed';
+
+export interface RoomFilters {
+  area: string;
+  categories: ActivityType[];
+  priceTier?: 'all' | 'budget' | 'mid' | 'premium';
+}
+
+export interface RealtimeRoomMember {
+  uid: string;
+  roomCode: string;
+  displayName: string;
+  photoURL: string;
+  isOnline: boolean;
+  swipedCount: number;
+  joinedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface RealtimeRoomVote {
+  id: string;
+  roomCode: string;
+  placeId: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  vote: PlaceVoteValue;
+  updatedAtMs: number;
+}
+
+export interface UserRoomHistoryEntry {
+  uid: string;
+  roomCode: string;
+  title: string;
+  area: string;
+  role: 'host' | 'member';
+  roomPhase: RoomPhase;
+  matchedPlaceName: string;
+  matchedPlaceMapsUrl: string;
+  memberCount: number;
+  joinedAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface ConfirmedPlaceChoice {
@@ -203,9 +266,16 @@ export interface TripPlannerData {
 
 export interface RoomData {
   code: string;
+  roomCode?: string;
   ownerId?: string;
+  hostId?: string;
   title: string;
   area: string;
+  filters?: RoomFilters;
+  /** Fixed list of place IDs frozen at room creation (Supabase UUIDs or fallback IDs) */
+  placeIds?: string[];
+  /** Realtime group session lifecycle phase */
+  roomPhase?: RoomPhase;
   /** Primary activity kept for backwards compatibility with saved session data */
   activity: ActivityType;
   /** One or more selected activities used to match recommended venues */

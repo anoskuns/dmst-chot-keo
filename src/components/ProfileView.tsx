@@ -67,6 +67,7 @@ export function ProfileView({
     user,
     profile,
     trips,
+    roomHistory,
     favorites,
     authReady,
     isPasswordAccount,
@@ -365,8 +366,10 @@ export function ProfileView({
           }`}
         >
           <CalendarDays className="w-4 h-4" />
-          <span>Những chuyến đi của tôi</span>
-          <span className="font-mono text-xs opacity-75 tabular-nums">({trips.length})</span>
+          <span>Lịch sử Chốt Kèo</span>
+          <span className="font-mono text-xs opacity-75 tabular-nums">
+            ({Math.max(trips.length, roomHistory.length)})
+          </span>
         </button>
 
         <button
@@ -406,9 +409,106 @@ export function ProfileView({
         </button>
       </div>
 
-      {/* TAB 1: MY TRIPS */}
+      {/* TAB 1: LỊCH SỬ CHỐT KÈO (Realtime Room History + Saved Trips) */}
       {activeTab === 'trips' && (
-        <section className="space-y-5">
+        <section className="space-y-6">
+          {roomHistory.length > 0 && (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
+                    Phòng nhóm Realtime gần đây
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Tự động đồng bộ từ tài khoản Google của bạn — bấm vào để quay lại phòng bất cứ lúc nào.
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg tabular-nums shrink-0">
+                  {roomHistory.length} phòng
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {roomHistory.slice(0, 9).map((entry) => {
+                  const phaseLabel =
+                    entry.roomPhase === 'completed'
+                      ? 'Đã chốt kèo'
+                      : entry.roomPhase === 'waiting'
+                        ? 'Phòng chờ'
+                        : 'Đang quẹt';
+                  const phaseClass =
+                    entry.roomPhase === 'completed'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : entry.roomPhase === 'waiting'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-orange-50 text-orange-700 border-orange-200';
+
+                  return (
+                    <div
+                      key={entry.roomCode}
+                      className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-600">
+                            #{entry.roomCode} · {entry.role === 'host' ? 'Chủ phòng' : 'Thành viên'}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${phaseClass}`}
+                          >
+                            {phaseLabel}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-bold text-slate-900 truncate">{entry.title}</h3>
+                        <p className="text-xs text-slate-500 truncate">
+                          {entry.area} · {entry.memberCount} thành viên ·{' '}
+                          {formatShortDateTime(entry.updatedAtMs)}
+                        </p>
+
+                        {entry.matchedPlaceName && (
+                          <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1 truncate pt-0.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Chốt: {entry.matchedPlaceName}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={openingRoomCode === entry.roomCode}
+                          onClick={() => void handleOpenRoom(entry.roomCode)}
+                          className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {openingRoomCode === entry.roomCode ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <>
+                              <span>Vào lại phòng</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </>
+                          )}
+                        </button>
+                        {entry.matchedPlaceMapsUrl && (
+                          <a
+                            href={entry.matchedPlaceMapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-orange-50 text-slate-700 hover:text-orange-700 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-orange-600" />
+                            <span>Maps</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Search, Filter & Sort Toolbar */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">

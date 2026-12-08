@@ -6,7 +6,6 @@ import {
   LogIn,
   LogOut,
   Plus,
-  Settings,
   Share2,
   User as UserIcon,
 } from 'lucide-react';
@@ -216,12 +215,12 @@ export function TopBar({
                       role="menuitem"
                       onClick={() => {
                         setMenuOpen(false);
-                        onNavigateProfile('trips');
+                        onNavigateProfile('settings');
                       }}
                       className="w-full px-4 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5 transition-colors"
                     >
                       <UserIcon className="w-4 h-4 text-slate-400" />
-                      <span>Hồ sơ của tôi</span>
+                      <span>Hồ sơ cá nhân</span>
                     </button>
                     <button
                       type="button"
@@ -233,7 +232,7 @@ export function TopBar({
                       className="w-full px-4 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5 transition-colors"
                     >
                       <CalendarDays className="w-4 h-4 text-slate-400" />
-                      <span>Chuyến đi của tôi</span>
+                      <span>Lịch sử Chốt Kèo</span>
                     </button>
                     <button
                       type="button"
@@ -246,18 +245,6 @@ export function TopBar({
                     >
                       <Heart className="w-4 h-4 text-slate-400" />
                       <span>Yêu thích</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onNavigateProfile('settings');
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5 transition-colors"
-                    >
-                      <Settings className="w-4 h-4 text-slate-400" />
-                      <span>Cài đặt tài khoản</span>
                     </button>
                   </div>
 

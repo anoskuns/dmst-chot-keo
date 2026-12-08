@@ -1,23 +1,23 @@
-# Security Specification — Chốt Kèo Firestore Rules
+# Chốt Kèo — Firestore Security Specification (Phase 3 Realtime Rooms)
 
 ## 1. Data Invariants
-1. **Strict PII Isolation**: `/users/{userId}` contains user email and profile data; only `request.auth.uid == userId` may read or write. Blanket `list` on `/users` is forbidden.
-2. **Master Gate Ownership**: Every document in `/users/{userId}/trips/{tripId}` and `/users/{userId}/favorites/{favId}` MUST belong to an existing parent `/users/{userId}` profile and satisfy `request.auth.uid == userId && data.uid == request.auth.uid`.
-3. **Immutable Identity & Timestamps**: `uid`, `ownerId`, `code`, and `createdAt` cannot be modified after creation. `createdAt` and `updatedAt` must equal `request.time`.
-4. **No Room Scraping**: `/rooms/{roomCode}` forbids `allow list` completely. Single-document `get` requires authentication and a valid room code ID (`^[a-zA-Z0-9_-]+$`).
-5. **Terminal State Protection**: Cancelled trips (`status == 'cancelled'`) cannot be silently mutated except re-opening by owner via explicit status action, and locked rooms prevent participant mutations.
-6. **Bounded Payloads**: Every string enforces `.size()` bounds and every array enforces `.size() <= MAX` plus first-element type validation.
+1. **Unauthenticated Default Deny**: No unauthenticated client (`request.auth == null`) may read or write any Firestore document.
+2. **Strict PII Isolation**: `/users/{userId}` and its subcollections (`trips`, `roomHistory`, `favorites`) are strictly owner-only (`request.auth.uid == userId`). Blanket `list` on `/users` is forbidden.
+3. **Host Authority on Room Lifecycle**: Only the room host (`ownerId`/`hostId == request.auth.uid`) may update room lifecycle fields (`roomPhase`, `status`, `isLocked`, `confirmedPlan`).
+4. **Member Self-Ownership**: Inside `/rooms/{roomCode}/members/{memberUid}`, only `request.auth.uid == memberUid` may create, update, or delete their presence/progress document, and only while parent `/rooms/{roomCode}` exists.
+5. **Vote Key & Ownership Integrity**: Inside `/rooms/{roomCode}/votes/{voteId}`, `voteId` MUST equal `placeId + '_' + request.auth.uid`, `uid` MUST equal `request.auth.uid`, `vote` MUST be `'like'` or `'skip'`, and parent room MUST be active and unlocked.
+6. **Temporal & Volumetric Bounds**: All `createdAt`/`joinedAt`/`updatedAt` timestamps must equal `request.time`; all string fields and arrays enforce strict `.size()` bounds; all document IDs match `^[a-zA-Z0-9_\-]+$`.
 
-## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
-1. **Cross-User Profile Read**: User B attempts `get('/users/userA')`.
-2. **Profile Collection Enumeration**: User A attempts `list('/users')`.
-3. **Shadow Field Injection on Profile Create**: User A creates `/users/userA` with extra `{ isAdmin: true }`.
-4. **Identity Spoofing on Trip Create**: User A creates `/users/userA/trips/CK-1234` with `{ uid: 'userB' }`.
-5. **Orphaned Trip Write**: User A creates `/users/userA/trips/CK-1234` before `/users/userA` exists.
-6. **Cross-User Trip List**: User B attempts `list('/users/userA/trips')`.
-7. **Timestamp Forgery**: User A creates a trip with client-spoofed `createdAt: Timestamp(2020-01-01)`.
-8. **ID Poisoning**: User A attempts to create `/users/userA/favorites/invalid..id$$$long...`.
-9. **Room Collection Enumeration**: User A attempts `list('/rooms')`.
-10. **Owner Hijack on Room Update**: User B updates `/rooms/CK-1234` changing `ownerId` from `userA` to `userB`.
-11. **Locked Room Tampering**: Non-owner User B tries to update `members` on `/rooms/CK-1234` when `isLocked == true`.
-12. **Value Poisoning**: User A updates `/users/userA` setting `bio` to a 5,000-character string or non-string number.
+## 2. Dirty Dozen Adversarial Payloads (Must All Return PERMISSION_DENIED)
+1. **Unauthenticated room read**: `GET /rooms/CK839A` with `auth = null`.
+2. **Cross-user profile read (PII leak)**: `GET /users/victimUid` as `attackerUid`.
+3. **Cross-user roomHistory read/write**: `SET /users/victimUid/roomHistory/CK839A` as `attackerUid`.
+4. **Non-host status hijack**: `UPDATE /rooms/CK839A` changing `roomPhase: "completed"` or `status: "expired"` as a non-host member.
+5. **Member impersonation**: `SET /rooms/CK839A/members/victimUid` with `uid: "victimUid"` as `attackerUid`.
+6. **Vote impersonation / key mismatch**: `SET /rooms/CK839A/votes/place1_victimUid` as `attackerUid`.
+7. **Invalid vote enum injection**: `SET /rooms/CK839A/votes/place1_attackerUid` with `vote: "superlike"`.
+8. **Shadow ghost field injection**: `SET /rooms/CK839A/members/attackerUid` with extra field `isAdmin: true`.
+9. **Resource poisoning (oversized displayName)**: `SET /rooms/CK839A/votes/place1_attackerUid` with `displayName` > 80 chars.
+10. **Orphaned subcollection write**: `SET /rooms/NONEXISTENT/members/attackerUid` where parent room does not exist.
+11. **Backdated timestamp tampering**: `CREATE /rooms/CK839A/members/attackerUid` with client-forged `joinedAt` != `request.time`.
+12. **Voting on locked room**: `SET /rooms/LOCKED1/votes/place1_attackerUid` when parent room has `isLocked == true`.

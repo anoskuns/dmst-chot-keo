@@ -1,0 +1,442 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  Unsubscribe,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  PlaceVoteValue,
+  RealtimeRoomMember,
+  RealtimeRoomVote,
+  RoomData,
+  RoomPhase,
+  UserRoomHistoryEntry,
+} from '../types/room';
+import { sanitizeDocId } from './firestoreService';
+
+const NOOP_UNSUBSCRIBE: Unsubscribe = () => {};
+
+function clampString(value: string | null | undefined, maxLen: number, fallback = ''): string {
+  const cleaned = (value ?? '').trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function timestampToMs(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toMillis' in val &&
+    typeof (val as { toMillis: () => number }).toMillis === 'function'
+  ) {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return Date.now();
+}
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function createRandom6CharRoomCode(): string {
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+  }
+  return `CK${suffix}`;
+}
+
+/**
+ * Generates a unique 6-character room code (e.g. CK839A), verifying against Firestore when online.
+ */
+export async function generateUniqueRoomCode(localCodes: string[] = []): Promise<string> {
+  const taken = new Set(localCodes.map((c) => c.toUpperCase()));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const candidate = createRandom6CharRoomCode();
+    if (taken.has(candidate)) continue;
+    if (!db) return candidate;
+    try {
+      const snap = await getDoc(doc(db, 'rooms', candidate));
+      if (!snap.exists()) return candidate;
+    } catch {
+      return candidate;
+    }
+  }
+  return createRandom6CharRoomCode();
+}
+
+/**
+ * Enrolls or updates the signed-in user's presence document under rooms/{roomCode}/members/{uid}.
+ */
+export async function upsertRealtimeRoomMember(params: {
+  roomCode: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  isOnline: boolean;
+  swipedCount: number;
+}): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const uid = sanitizeDocId(params.uid);
+  const path = `rooms/${code}/members/${uid}`;
+  const ref = doc(db, 'rooms', code, 'members', uid);
+
+  const safeName = clampString(params.displayName, 80, 'Thành viên');
+  const safePhoto = clampString(params.photoURL, 600, '');
+  const safeSwiped = Math.max(0, Math.min(100, Math.floor(params.swipedCount)));
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        displayName: safeName,
+        photoURL: safePhoto,
+        isOnline: Boolean(params.isOnline),
+        swipedCount: safeSwiped,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid,
+        roomCode: code,
+        displayName: safeName,
+        photoURL: safePhoto,
+        isOnline: Boolean(params.isOnline),
+        swipedCount: safeSwiped,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function setRealtimeMemberOnlineStatus(
+  roomCode: string,
+  uid: string,
+  isOnline: boolean
+): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const safeUid = sanitizeDocId(uid);
+  const ref = doc(db, 'rooms', code, 'members', safeUid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      isOnline: Boolean(isOnline),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical presence update on page hide/unmount
+  }
+}
+
+/**
+ * Records a user's swipe vote under rooms/{roomCode}/votes/{placeId}_{uid}
+ * and updates their swipedCount on rooms/{roomCode}/members/{uid}.
+ */
+export async function upsertRealtimeRoomVote(params: {
+  roomCode: string;
+  placeId: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  vote: PlaceVoteValue;
+  swipedCount: number;
+}): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const safePlaceId = sanitizeDocId(params.placeId);
+  const safeUid = sanitizeDocId(params.uid);
+  const voteDocId = `${safePlaceId}_${safeUid}`;
+  const path = `rooms/${code}/votes/${voteDocId}`;
+  const voteRef = doc(db, 'rooms', code, 'votes', voteDocId);
+
+  const safeName = clampString(params.displayName, 80, 'Thành viên');
+  const safePhoto = clampString(params.photoURL, 600, '');
+
+  try {
+    await setDoc(voteRef, {
+      roomCode: code,
+      placeId: safePlaceId,
+      uid: safeUid,
+      displayName: safeName,
+      photoURL: safePhoto,
+      vote: params.vote === 'like' ? 'like' : 'skip',
+      updatedAt: serverTimestamp(),
+    });
+
+    await upsertRealtimeRoomMember({
+      roomCode: code,
+      uid: safeUid,
+      displayName: safeName,
+      photoURL: safePhoto,
+      isOnline: true,
+      swipedCount: params.swipedCount,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteRealtimeRoomVote(params: {
+  roomCode: string;
+  placeId: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  swipedCount: number;
+}): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const safePlaceId = sanitizeDocId(params.placeId);
+  const safeUid = sanitizeDocId(params.uid);
+  const voteDocId = `${safePlaceId}_${safeUid}`;
+  const path = `rooms/${code}/votes/${voteDocId}`;
+
+  try {
+    await deleteDoc(doc(db, 'rooms', code, 'votes', voteDocId));
+    await upsertRealtimeRoomMember({
+      roomCode: code,
+      uid: safeUid,
+      displayName: params.displayName,
+      photoURL: params.photoURL,
+      isOnline: true,
+      swipedCount: params.swipedCount,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Host-only update to transition room lifecycle phase ('waiting' | 'swiping' | 'completed').
+ */
+export async function updateRealtimeRoomPhase(
+  roomCode: string,
+  roomPhase: RoomPhase
+): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const path = `rooms/${code}`;
+  try {
+    await updateDoc(doc(db, 'rooms', code), {
+      roomPhase,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeRealtimeRoomMembers(
+  roomCode: string,
+  onData: (members: RealtimeRoomMember[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const path = `rooms/${code}/members`;
+  const q = query(
+    collection(db, 'rooms', code, 'members'),
+    where('roomCode', '==', code),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: RealtimeRoomMember[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid || docSnap.id),
+          roomCode: String(d.roomCode || code),
+          displayName: String(d.displayName || 'Thành viên'),
+          photoURL: String(d.photoURL || ''),
+          isOnline: Boolean(d.isOnline),
+          swipedCount: typeof d.swipedCount === 'number' ? d.swipedCount : 0,
+          joinedAtMs: timestampToMs(d.joinedAt),
+          updatedAtMs: timestampToMs(d.updatedAt),
+        };
+      });
+      list.sort((a, b) => a.joinedAtMs - b.joinedAtMs);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError?.(e as Error);
+      }
+    }
+  );
+}
+
+export function subscribeRealtimeRoomVotes(
+  roomCode: string,
+  onData: (votes: RealtimeRoomVote[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const path = `rooms/${code}/votes`;
+  const q = query(
+    collection(db, 'rooms', code, 'votes'),
+    where('roomCode', '==', code),
+    limit(500)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: RealtimeRoomVote[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          roomCode: String(d.roomCode || code),
+          placeId: String(d.placeId || ''),
+          uid: String(d.uid || ''),
+          displayName: String(d.displayName || 'Thành viên'),
+          photoURL: String(d.photoURL || ''),
+          vote: d.vote === 'like' ? 'like' : 'skip',
+          updatedAtMs: timestampToMs(d.updatedAt),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError?.(e as Error);
+      }
+    }
+  );
+}
+
+/**
+ * Persists user's room participation & match outcome to users/{uid}/roomHistory/{roomCode}.
+ */
+export async function upsertUserRoomHistory(params: {
+  uid: string;
+  room: RoomData;
+  role: 'host' | 'member';
+  memberCount: number;
+  matchedPlaceName?: string;
+  matchedPlaceMapsUrl?: string;
+}): Promise<void> {
+  if (!db || params.room.isDemo) return;
+  const safeUid = sanitizeDocId(params.uid);
+  const code = sanitizeDocId(params.room.code.toUpperCase());
+  const path = `users/${safeUid}/roomHistory/${code}`;
+  const ref = doc(db, 'users', safeUid, 'roomHistory', code);
+
+  const safePhase: RoomPhase =
+    params.room.roomPhase || (params.room.confirmedPlan ? 'completed' : 'swiping');
+  const safeMatchedName = clampString(
+    params.matchedPlaceName ||
+      params.room.confirmedPlan?.selectedPlaces?.[0]?.name ||
+      params.room.confirmedPlan?.placeName ||
+      '',
+    140,
+    ''
+  );
+  const safeMatchedMaps = clampString(
+    params.matchedPlaceMapsUrl ||
+      params.room.confirmedPlan?.selectedPlaces?.[0]?.googleMapsUrl ||
+      '',
+    600,
+    ''
+  );
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        title: clampString(params.room.title, 120, 'Kèo đi chơi'),
+        area: clampString(params.room.area, 120, 'TP.HCM'),
+        role: params.role,
+        roomPhase: safePhase,
+        matchedPlaceName: safeMatchedName,
+        matchedPlaceMapsUrl: safeMatchedMaps,
+        memberCount: Math.max(1, Math.min(100, Math.floor(params.memberCount))),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid: safeUid,
+        roomCode: code,
+        title: clampString(params.room.title, 120, 'Kèo đi chơi'),
+        area: clampString(params.room.area, 120, 'TP.HCM'),
+        role: params.role,
+        roomPhase: safePhase,
+        matchedPlaceName: safeMatchedName,
+        matchedPlaceMapsUrl: safeMatchedMaps,
+        memberCount: Math.max(1, Math.min(100, Math.floor(params.memberCount))),
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserRoomHistory(
+  uid: string,
+  onData: (entries: UserRoomHistoryEntry[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
+  const safeUid = sanitizeDocId(uid);
+  const path = `users/${safeUid}/roomHistory`;
+  const q = query(
+    collection(db, 'users', safeUid, 'roomHistory'),
+    where('uid', '==', safeUid),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserRoomHistoryEntry[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid || safeUid),
+          roomCode: String(d.roomCode || docSnap.id),
+          title: String(d.title || 'Kèo đi chơi'),
+          area: String(d.area || ''),
+          role: d.role === 'host' ? 'host' : 'member',
+          roomPhase:
+            d.roomPhase === 'waiting' || d.roomPhase === 'completed' ? d.roomPhase : 'swiping',
+          matchedPlaceName: String(d.matchedPlaceName || ''),
+          matchedPlaceMapsUrl: String(d.matchedPlaceMapsUrl || ''),
+          memberCount: typeof d.memberCount === 'number' ? d.memberCount : 1,
+          joinedAtMs: timestampToMs(d.joinedAt),
+          updatedAtMs: timestampToMs(d.updatedAt),
+        };
+      });
+      list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError?.(e as Error);
+      }
+    }
+  );
+}

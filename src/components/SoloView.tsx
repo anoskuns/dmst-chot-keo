@@ -17,6 +17,12 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { AREA_PRESETS, buildPlacesForSolo } from '../data/demoData';
 import {
+  fetchPublicCatalog,
+  PublicCatalogData,
+  selectCatalogPlacesForSolo,
+  trackPlaceAnalyticsEvent,
+} from '../services/publicCatalogService';
+import {
   ActivityType,
   PlaceOption,
   PlaceVoteValue,
@@ -68,6 +74,20 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
   const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
   const [cardStyle, setCardStyle] = useState<SwipeCardStyle>('static');
   const [copyStatus, setCopyStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [catalog, setCatalog] = useState<PublicCatalogData | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicCatalog().then((data) => {
+      if (active && data) setCatalog(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const areaPresets =
+    catalog && catalog.areas.length > 0 ? catalog.areas.map((a) => a.name) : AREA_PRESETS;
 
   const toggleActivity = (item: ActivityType) => {
     setActivities((prev) =>
@@ -84,7 +104,20 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
       ? recommendedPlaces.map((p) => p.id.replace(/^solo-/, '').split('-').slice(0, -2).join('-'))
       : [];
 
-    const { places } = buildPlacesForSolo({
+    const liveMatches = catalog
+      ? selectCatalogPlacesForSolo(
+          catalog.places,
+          {
+            desire: desire.trim(),
+            area: area.trim() || 'Quận 1',
+            activities,
+            maxBudgetVnd: targetBudget,
+          },
+          12
+        )
+      : [];
+
+    const { places: fallbackPlaces } = buildPlacesForSolo({
       desire: desire.trim(),
       area: area.trim() || 'Quận 1',
       activities,
@@ -92,7 +125,17 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
       excludeIds: excludeBaseIds,
     });
 
-    setRecommendedPlaces(places);
+    const seenNames = new Set(liveMatches.map((p) => p.name.trim().toLowerCase()));
+    const combinedPlaces: PlaceOption[] = [...liveMatches];
+    for (const item of fallbackPlaces) {
+      if (combinedPlaces.length >= 12) break;
+      if (!seenNames.has(item.name.trim().toLowerCase())) {
+        seenNames.add(item.name.trim().toLowerCase());
+        combinedPlaces.push(item);
+      }
+    }
+
+    setRecommendedPlaces(combinedPlaces);
     setVotes({});
     setHistoryIds([]);
     setExitDirection(null);
@@ -125,7 +168,24 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     return 'over';
   };
 
+  // Track real place_impression when viewing a Supabase place in Solo swipe mode
+  useEffect(() => {
+    if (stage !== 'swipe' || !activePlace?.supabasePlaceId) return;
+    trackPlaceAnalyticsEvent({
+      placeId: activePlace.supabasePlaceId,
+      eventType: 'place_impression',
+      roomId: null,
+    });
+  }, [stage, activePlace?.supabasePlaceId]);
+
   const handleVote = (place: PlaceOption, vote: PlaceVoteValue) => {
+    if (place.supabasePlaceId) {
+      trackPlaceAnalyticsEvent({
+        placeId: place.supabasePlaceId,
+        eventType: vote === 'like' ? 'place_like' : 'place_skip',
+        roomId: null,
+      });
+    }
     setExitDirection(vote);
     setVotes((prev) => ({ ...prev, [place.id]: vote }));
     setHistoryIds((prev) => [...prev.filter((id) => id !== place.id), place.id]);
@@ -242,7 +302,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                 className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
               <div className="flex flex-wrap gap-2">
-                {AREA_PRESETS.map((preset) => {
+                {areaPresets.map((preset) => {
                   const selected = area.trim().toLowerCase() === preset.toLowerCase();
                   return (
                     <button
@@ -449,6 +509,15 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                               roomCode: '',
                             });
                           }}
+                          onOpenMap={() => {
+                            if (activePlace.supabasePlaceId) {
+                              trackPlaceAnalyticsEvent({
+                                placeId: activePlace.supabasePlaceId,
+                                eventType: 'place_open_map',
+                                roomId: null,
+                              });
+                            }
+                          }}
                           onVote={(v) => handleVote(activePlace, v)}
                         />
                       </AnimatePresence>
@@ -565,6 +634,15 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                             href={place.googleMapsUrl}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => {
+                              if (place.supabasePlaceId) {
+                                trackPlaceAnalyticsEvent({
+                                  placeId: place.supabasePlaceId,
+                                  eventType: 'place_open_map',
+                                  roomId: null,
+                                });
+                              }
+                            }}
                             className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:text-orange-700"
                           >
                             <MapPin className="w-3.5 h-3.5" />

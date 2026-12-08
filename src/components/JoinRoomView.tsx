@@ -10,6 +10,7 @@ interface JoinRoomViewProps {
   prefillCode?: string;
   initialError?: string;
   onLookupRemoteRoom?: (roomCode: string) => Promise<RoomData | null>;
+  onRequireAuthForRoom?: (roomCode: string) => void;
   onJoinAsNewMember: (roomCode: string, nickname: string) => { ok: boolean; error?: string };
   onJoinAsExistingMember: (roomCode: string, memberId: string) => void;
   onBackHome: () => void;
@@ -20,6 +21,7 @@ export function JoinRoomView({
   prefillCode = '',
   initialError = '',
   onLookupRemoteRoom,
+  onRequireAuthForRoom,
   onJoinAsNewMember,
   onJoinAsExistingMember,
   onBackHome,
@@ -103,6 +105,12 @@ export function JoinRoomView({
     if (!extracted) {
       setLookupError('Nhập mã phòng hoặc dán link mời.');
       setSelectedRoomCode(null);
+      return;
+    }
+
+    const isSample = extracted === DEMO_ROOM_CODE || extracted === EXPIRED_ROOM_CODE;
+    if (!user && !isSample && onRequireAuthForRoom) {
+      onRequireAuthForRoom(extracted);
       return;
     }
 

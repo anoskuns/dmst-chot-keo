@@ -10,17 +10,27 @@ import {
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
   User,
 } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import {
+  auth,
+  firebaseInitializationError,
+  googleProvider,
+  isAppCheckEnabled,
+  isFirebaseConfigured,
+  isFirebaseReady,
+  missingFirebaseEnvVars,
+} from '../lib/firebase';
 import {
   addUserFavorite,
   deleteUserTrip,
@@ -35,14 +45,22 @@ import {
   updateUserTripStatus,
   upsertUserTripFromRoom,
 } from '../services/firestoreService';
+import { subscribeUserRoomHistory } from '../services/realtimeRoomService';
 import {
   RoomData,
   TripRole,
   TripStatus,
   UserFavorite,
   UserProfile,
+  UserRoomHistoryEntry,
   UserTrip,
 } from '../types/room';
+
+function isRestrictedInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Zalo|Line\/|TikTok|BytedanceWebview|wv\)/i.test(ua);
+}
 
 export function formatAuthError(error: unknown): string {
   const code =
@@ -58,7 +76,7 @@ export function formatAuthError(error: unknown): string {
     case 'auth/invalid-credential':
       return 'Email hoặc mật khẩu chưa chính xác.';
     case 'auth/email-already-in-use':
-      return 'Email này đã được đăng ký. Hãy chuyển sang tab Đăng nhập.';
+      return 'Email này đã được đăng ký. Hãy chuyển sang đăng nhập.';
     case 'auth/weak-password':
       return 'Mật khẩu quá yếu. Vui lòng nhập ít nhất 6 ký tự.';
     case 'auth/too-many-requests':
@@ -66,11 +84,13 @@ export function formatAuthError(error: unknown): string {
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
-      return 'Trình duyệt đã chặn cửa sổ bật lên. Hãy cho phép popup để đăng nhập Google.';
+      return 'Trình duyệt đã chặn cửa sổ bật lên. Đang chuyển sang đăng nhập trực tiếp...';
+    case 'auth/unauthorized-domain':
+      return 'Tên miền hiện tại chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).';
     case 'auth/operation-not-allowed':
-      return 'Phương thức đăng nhập Email/Mật khẩu chưa được bật trong Firebase Console (Authentication → Sign-in method).';
+      return 'Đăng nhập Google chưa được bật trong Firebase Console (Authentication → Sign-in method).';
     case 'auth/requires-recent-login':
-      return 'Vui lòng đăng xuất và đăng nhập lại trước khi đổi mật khẩu.';
+      return 'Vui lòng đăng xuất và đăng nhập lại trước khi thực hiện thao tác này.';
     case 'auth/network-request-failed':
       return 'Mất kết nối mạng. Vui lòng kiểm tra Internet và thử lại.';
     default:
@@ -82,10 +102,16 @@ interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   trips: UserTrip[];
+  roomHistory: UserRoomHistoryEntry[];
   favorites: UserFavorite[];
   authReady: boolean;
+  isFirebaseConfigured: boolean;
+  isFirebaseReady: boolean;
+  isAppCheckEnabled: boolean;
+  missingFirebaseEnvVars: string[];
+  firebaseInitError: string | null;
   isPasswordAccount: boolean;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (displayName: string, email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
@@ -109,27 +135,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [trips, setTrips] = useState<UserTrip[]>([]);
+  const [roomHistory, setRoomHistory] = useState<UserRoomHistoryEntry[]>([]);
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState(!isFirebaseReady);
 
   useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      setUser(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    // Complete mobile / in-app browser Google redirect sign-in if returning from Google OAuth
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (!cancelled && result?.user) {
+          void ensureUserProfile(result.user).catch(() => {
+            // Handled via onAuthStateChanged subscription
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore redirect resolution errors when no redirect flow occurred
+      });
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      if (cancelled) return;
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
         setProfile(null);
         setTrips([]);
+        setRoomHistory([]);
         setFavorites([]);
       }
     });
-    return () => unsub();
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !isFirebaseReady) return;
     let active = true;
     let unsubProfile: (() => void) | null = null;
     let unsubTrips: (() => void) | null = null;
+    let unsubHistory: (() => void) | null = null;
     let unsubFavs: (() => void) | null = null;
 
     ensureUserProfile(user)
@@ -142,6 +197,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         unsubTrips = subscribeUserTrips(user.uid, (next) => {
           if (active) setTrips(next);
         });
+        unsubHistory = subscribeUserRoomHistory(
+          user.uid,
+          (next) => {
+            if (active) setRoomHistory(next);
+          },
+          () => {
+            // Silently ignore if rules/index not yet deployed
+          }
+        );
         unsubFavs = subscribeUserFavorites(user.uid, (next) => {
           if (active) setFavorites(next);
         });
@@ -154,22 +218,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
       unsubProfile?.();
       unsubTrips?.();
+      unsubHistory?.();
       unsubFavs?.();
     };
   }, [authReady, user]);
 
-  const signInWithGoogle = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    await ensureUserProfile(cred.user);
-  }, []);
+  const signInWithGoogle = useCallback(
+    async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
+      if (!auth || !googleProvider) {
+        throw new Error(
+          'Firebase chưa được cấu hình. Vui lòng thiết lập các biến VITE_FIREBASE_* trong Secrets.'
+        );
+      }
+
+      if (options?.preferRedirect || isRestrictedInAppBrowser()) {
+        await signInWithRedirect(auth, googleProvider);
+        return 'redirect';
+      }
+
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        await ensureUserProfile(cred.user);
+        return 'popup';
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: string }).code)
+            : '';
+
+        if (
+          code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment'
+        ) {
+          await signInWithRedirect(auth, googleProvider);
+          return 'redirect';
+        }
+        throw err;
+      }
+    },
+    []
+  );
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
+    if (!auth) throw new Error('Firebase chưa được cấu hình.');
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
     await ensureUserProfile(cred.user);
   }, []);
 
   const signUpWithEmail = useCallback(
     async (displayName: string, email: string, password: string) => {
+      if (!auth) throw new Error('Firebase chưa được cấu hình.');
       const cleanName = displayName.trim();
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       if (cleanName) {
@@ -181,10 +279,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const sendPasswordReset = useCallback(async (email: string) => {
+    if (!auth) throw new Error('Firebase chưa được cấu hình.');
     await sendPasswordResetEmail(auth, email.trim());
   }, []);
 
   const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    if (!auth) throw new Error('Firebase chưa được cấu hình.');
     const currentUser = auth.currentUser;
     if (!currentUser || !currentUser.email) {
       throw new Error('Bạn chưa đăng nhập bằng tài khoản email.');
@@ -195,11 +295,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
+    if (!auth) return;
     await signOut(auth);
   }, []);
 
   const saveProfile = useCallback(
     async (patch: { displayName: string; photoURL: string; bio: string }) => {
+      if (!auth) throw new Error('Firebase chưa được cấu hình.');
       const currentUser = auth.currentUser;
       if (!currentUser) throw new Error('Chưa đăng nhập.');
       await updateUserProfileDoc(currentUser.uid, patch);
@@ -213,6 +315,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const syncRoomWithAccount = useCallback(
     async (room: RoomData, explicitRole?: TripRole, syncScope: 'all' | 'planner' = 'all') => {
+      if (!auth || !isFirebaseReady) return;
       const currentUser = auth.currentUser;
       if (!currentUser || room.isDemo) return;
       try {
@@ -235,12 +338,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const changeTripStatus = useCallback(async (tripId: string, status: TripStatus) => {
+    if (!auth) return;
     const currentUser = auth.currentUser;
     if (!currentUser) return;
     await updateUserTripStatus(currentUser.uid, tripId, status);
   }, []);
 
   const removeTrip = useCallback(async (tripId: string) => {
+    if (!auth) return;
     const currentUser = auth.currentUser;
     if (!currentUser) return;
     await deleteUserTrip(currentUser.uid, tripId);
@@ -256,8 +361,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const toggleFavorite = useCallback(
     async (input: Omit<UserFavorite, 'id' | 'uid' | 'createdAtMs'>) => {
+      if (!auth || !isFirebaseReady) {
+        throw new Error('Firebase chưa được cấu hình để lưu yêu thích.');
+      }
       const currentUser = auth.currentUser;
-      if (!currentUser) throw new Error('Vui lòng đăng nhập để lưu yêu thích.');
+      if (!currentUser) throw new Error('Vui lòng đăng nhập với Google để lưu yêu thích.');
       await ensureUserProfile(currentUser);
       const favId = sanitizeDocId(`${input.itemType}-${input.itemId}`);
       const exists = favorites.some((f) => f.id === favId);
@@ -280,8 +388,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       trips,
+      roomHistory,
       favorites,
       authReady,
+      isFirebaseConfigured,
+      isFirebaseReady,
+      isAppCheckEnabled,
+      missingFirebaseEnvVars,
+      firebaseInitError: firebaseInitializationError,
       isPasswordAccount,
       signInWithGoogle,
       signInWithEmail,
@@ -300,6 +414,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       trips,
+      roomHistory,
       favorites,
       authReady,
       isPasswordAccount,

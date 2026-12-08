@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -9,30 +9,47 @@ import {
   Loader2,
   Map as MapIcon,
   RotateCcw,
+  Share2,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { AREA_PRESETS, DEFAULT_ROOM_FEATURES, getMatchedPlaceCount } from '../data/demoData';
 import { useAuth } from '../contexts/AuthContext';
-import { ActivityType, RoomData, RoomFeatures } from '../types/room';
+import {
+  fetchPublicCatalog,
+  PublicCatalogData,
+  selectCatalogPlacesForRoom,
+} from '../services/publicCatalogService';
+import { ActivityType, RoomData, RoomFeatures, RoomFilters } from '../types/room';
 import {
   buildInviteLink,
   buildRoomDays,
   copyToClipboard,
   formatRoomActivities,
+  shareInviteLink,
 } from '../utils/calculations';
+
+type PriceTierOption = NonNullable<RoomFilters['priceTier']>;
+
+const PRICE_TIERS: Array<{ value: PriceTierOption; label: string }> = [
+  { value: 'all', label: 'Tất cả mức giá' },
+  { value: 'budget', label: 'Dưới 100k' },
+  { value: 'mid', label: '100k – 250k' },
+  { value: 'premium', label: 'Trên 250k' },
+];
 
 interface CreateRoomViewProps {
   onCreateRoomSubmit: (params: {
     title: string;
     area: string;
     activities: ActivityType[];
+    priceTier: PriceTierOption;
     startDateIso: string;
     numDays: number;
     features: RoomFeatures;
     enableTripPlanner: boolean;
     hostNickname: string;
-  }) => RoomData;
+  }) => Promise<RoomData> | RoomData;
   onEnterRoom: (roomCode: string) => void;
   onBackHome: () => void;
 }
@@ -61,6 +78,7 @@ export function CreateRoomView({
   const [title, setTitle] = useState('');
   const [area, setArea] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống']);
+  const [priceTier, setPriceTier] = useState<PriceTierOption>('all');
   const [activityNotice, setActivityNotice] = useState('');
   const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES });
   const [featureNotice, setFeatureNotice] = useState('');
@@ -76,13 +94,35 @@ export function CreateRoomView({
   const [isCreating, setIsCreating] = useState(false);
   const [createdRoom, setCreatedRoom] = useState<RoomData | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{
-    target: 'link' | 'code';
+    target: 'link' | 'code' | 'share';
     ok: boolean;
     message: string;
   } | null>(null);
 
+  const [catalog, setCatalog] = useState<PublicCatalogData | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicCatalog().then((data) => {
+      if (active && data) setCatalog(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const areaPresets = useMemo(
+    () => (catalog && catalog.areas.length > 0 ? catalog.areas.map((a) => a.name) : AREA_PRESETS),
+    [catalog]
+  );
+
   const previewDays = useMemo(() => buildRoomDays(startDateIso, numDays), [startDateIso, numDays]);
-  const matchedPlaceCount = useMemo(() => getMatchedPlaceCount(activities), [activities]);
+  const matchedPlaceCount = useMemo(() => {
+    const liveCount = catalog
+      ? selectCatalogPlacesForRoom(catalog.places, area, activities, 12, priceTier).length
+      : 0;
+    return Math.max(liveCount, getMatchedPlaceCount(activities));
+  }, [catalog, area, activities, priceTier]);
 
   const activeFeatureCount =
     Number(features.time) +
@@ -135,7 +175,7 @@ export function CreateRoomView({
     setFeatureNotice('');
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const nextErrors: Record<string, string> = {};
 
@@ -155,11 +195,12 @@ export function CreateRoomView({
     setErrors({});
     setIsCreating(true);
 
-    window.setTimeout(() => {
-      const room = onCreateRoomSubmit({
+    try {
+      const room = await onCreateRoomSubmit({
         title: title.trim(),
         area: area.trim(),
         activities,
+        priceTier,
         startDateIso,
         numDays,
         features,
@@ -167,13 +208,27 @@ export function CreateRoomView({
         hostNickname: hostNickname.trim(),
       });
       setCreatedRoom(room);
+    } catch {
+      setErrors({ title: 'Không thể tạo phòng lúc này. Vui lòng thử lại.' });
+    } finally {
       setIsCreating(false);
-    }, 280);
+    }
   };
 
   const handleCopy = async (target: 'link' | 'code', value: string) => {
     const res = await copyToClipboard(value);
     setCopyFeedback({ target, ...res });
+  };
+
+  const handleNativeShare = async (room: RoomData) => {
+    const res = await shareInviteLink({
+      title: room.title,
+      roomCode: room.code,
+      area: room.area,
+    });
+    if (res.message) {
+      setCopyFeedback({ target: 'share', ok: res.ok, message: res.message });
+    }
   };
 
   if (createdRoom) {
@@ -235,6 +290,14 @@ export function CreateRoomView({
                   <Copy className="w-4 h-4" />
                 )}
                 <span>Sao chép link</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleNativeShare(createdRoom)}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Chia sẻ</span>
               </button>
             </div>
 
@@ -346,7 +409,7 @@ export function CreateRoomView({
               }`}
             />
             <div className="flex flex-wrap gap-2">
-              {AREA_PRESETS.map((preset) => {
+              {areaPresets.map((preset) => {
                 const selected = area.trim().toLowerCase() === preset.toLowerCase();
                 return (
                   <button
@@ -416,6 +479,35 @@ export function CreateRoomView({
             </p>
           )}
         </div>
+
+        {/* Optional Price Range Filter for Realtime Place Deck */}
+        {features.places && (
+          <div className="space-y-2">
+            <span className="block text-sm font-semibold text-slate-900">
+              Mức giá dự kiến <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {PRICE_TIERS.map((tier) => {
+                const active = priceTier === tier.value;
+                return (
+                  <button
+                    key={tier.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setPriceTier(tier.value)}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {tier.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Unified Features Group: Heatmap + Budget + Places + Trip Planner (2×2 Grid) */}
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">

@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -13,7 +14,12 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  requireFirestoreDb,
+} from '../lib/firebase';
 import {
   RoomData,
   TripPlannerData,
@@ -24,6 +30,8 @@ import {
   UserTrip,
 } from '../types/room';
 import { normalizeRoomData } from '../data/demoData';
+
+const NOOP_UNSUBSCRIBE: Unsubscribe = () => {};
 
 function clampString(value: string | null | undefined, maxLen: number, fallback = ''): string {
   const cleaned = (value ?? '').trim();
@@ -38,7 +46,12 @@ export function sanitizeDocId(raw: string): string {
 
 function timestampToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
-  if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toMillis' in val &&
+    typeof (val as { toMillis: () => number }).toMillis === 'function'
+  ) {
     return (val as { toMillis: () => number }).toMillis();
   }
   if (typeof val === 'string') {
@@ -57,21 +70,45 @@ export async function ensureUserProfile(
   user: User,
   displayNameOverride?: string
 ): Promise<UserProfile> {
+  const firestore = requireFirestoreDb();
   const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
+  const ref = doc(firestore, 'users', user.uid);
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data();
+      const existingDisplayName = String(data.displayName || '').trim();
+      const resolvedDisplayName =
+        existingDisplayName ||
+        clampString(displayNameOverride || user.displayName, 80, 'Thành viên Chốt Kèo');
+      const resolvedEmail = clampString(user.email || String(data.email || ''), 160, '');
+      const existingPhoto = String(data.photoURL || '').trim();
+      const resolvedPhoto = clampString(existingPhoto || user.photoURL || '', 600, '');
+
+      // Sync latest Google email/photo if missing or changed without overwriting custom nickname
+      const needsSync =
+        resolvedEmail !== String(data.email || '') ||
+        (!existingDisplayName && Boolean(resolvedDisplayName)) ||
+        (!existingPhoto && Boolean(resolvedPhoto));
+
+      if (needsSync) {
+        await updateDoc(ref, {
+          displayName: resolvedDisplayName,
+          email: resolvedEmail,
+          photoURL: resolvedPhoto,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       return {
         uid: user.uid,
-        displayName: String(data.displayName || user.displayName || 'Bạn mới'),
-        email: String(data.email || user.email || ''),
-        photoURL: String(data.photoURL || ''),
+        displayName: resolvedDisplayName,
+        email: resolvedEmail,
+        photoURL: resolvedPhoto,
         bio: String(data.bio || ''),
         authProvider: data.authProvider === 'google' ? 'google' : 'password',
         createdAtMs: timestampToMs(data.createdAt),
-        updatedAtMs: timestampToMs(data.updatedAt),
+        updatedAtMs: needsSync ? Date.now() : timestampToMs(data.updatedAt),
       };
     }
 
@@ -112,8 +149,9 @@ export async function updateUserProfileDoc(
   uid: string,
   patch: { displayName: string; photoURL: string; bio: string }
 ): Promise<void> {
+  const firestore = requireFirestoreDb();
   const path = `users/${uid}`;
-  const ref = doc(db, 'users', uid);
+  const ref = doc(firestore, 'users', uid);
   try {
     await updateDoc(ref, {
       displayName: clampString(patch.displayName, 80, 'Thành viên Chốt Kèo'),
@@ -131,6 +169,7 @@ export function subscribeUserProfile(
   onData: (profile: UserProfile | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
   const path = `users/${uid}`;
   return onSnapshot(
     doc(db, 'users', uid),
@@ -166,8 +205,9 @@ export function subscribeUserTrips(
   onData: (trips: UserTrip[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
   const path = `users/${uid}/trips`;
-  const q = query(collection(db, 'users', uid, 'trips'), where('uid', '==', uid));
+  const q = query(collection(db, 'users', uid, 'trips'), where('uid', '==', uid), limit(50));
   return onSnapshot(
     q,
     (snap) => {
@@ -226,10 +266,11 @@ export async function upsertUserTripFromRoom(
   role: TripRole,
   statusOverride?: TripStatus
 ): Promise<void> {
-  if (room.isDemo) return;
+  if (room.isDemo || !db) return;
+  const firestore = db;
   const tripId = sanitizeDocId(room.code);
   const path = `users/${uid}/trips/${tripId}`;
-  const ref = doc(db, 'users', uid, 'trips', tripId);
+  const ref = doc(firestore, 'users', uid, 'trips', tripId);
 
   const primaryPlaceId =
     room.confirmedPlan?.selectedPlaces?.[0]?.id || room.confirmedPlan?.placeId;
@@ -315,10 +356,11 @@ export async function updateUserTripStatus(
   tripId: string,
   status: TripStatus
 ): Promise<void> {
+  const firestore = requireFirestoreDb();
   const safeId = sanitizeDocId(tripId);
   const path = `users/${uid}/trips/${safeId}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'trips', safeId), {
+    await updateDoc(doc(firestore, 'users', uid, 'trips', safeId), {
       status,
       updatedAt: serverTimestamp(),
     });
@@ -328,10 +370,11 @@ export async function updateUserTripStatus(
 }
 
 export async function deleteUserTrip(uid: string, tripId: string): Promise<void> {
+  const firestore = requireFirestoreDb();
   const safeId = sanitizeDocId(tripId);
   const path = `users/${uid}/trips/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'trips', safeId));
+    await deleteDoc(doc(firestore, 'users', uid, 'trips', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -342,8 +385,9 @@ export function subscribeUserFavorites(
   onData: (favorites: UserFavorite[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
   const path = `users/${uid}/favorites`;
-  const q = query(collection(db, 'users', uid, 'favorites'), where('uid', '==', uid));
+  const q = query(collection(db, 'users', uid, 'favorites'), where('uid', '==', uid), limit(50));
   return onSnapshot(
     q,
     (snap) => {
@@ -380,10 +424,11 @@ export async function addUserFavorite(
   uid: string,
   input: Omit<UserFavorite, 'id' | 'uid' | 'createdAtMs'>
 ): Promise<void> {
+  const firestore = requireFirestoreDb();
   const favId = sanitizeDocId(`${input.itemType}-${input.itemId}`);
   const path = `users/${uid}/favorites/${favId}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'favorites', favId), {
+    await setDoc(doc(firestore, 'users', uid, 'favorites', favId), {
       uid,
       itemType: input.itemType,
       itemId: sanitizeDocId(input.itemId),
@@ -401,10 +446,11 @@ export async function addUserFavorite(
 }
 
 export async function removeUserFavorite(uid: string, favId: string): Promise<void> {
+  const firestore = requireFirestoreDb();
   const safeId = sanitizeDocId(favId);
   const path = `users/${uid}/favorites/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'favorites', safeId));
+    await deleteDoc(doc(firestore, 'users', uid, 'favorites', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -443,11 +489,23 @@ function sanitizeTripPlannerForFirestore(
 }
 
 function hydrateSharedRoomDoc(d: Record<string, unknown>, fallbackCode: string): RoomData {
+  const resolvedCode = String(d.roomCode || d.code || fallbackCode);
+  const resolvedHostId = String(d.hostId || d.ownerId || '');
   const raw: RoomData = {
-    code: String(d.code || fallbackCode),
-    ownerId: String(d.ownerId || ''),
+    code: resolvedCode,
+    roomCode: resolvedCode,
+    ownerId: resolvedHostId,
+    hostId: resolvedHostId,
     title: String(d.title || 'Kèo đi chơi'),
     area: String(d.area || ''),
+    filters: (d.filters as RoomData['filters']) || undefined,
+    placeIds: Array.isArray(d.placeIds) ? d.placeIds.map(String) : undefined,
+    roomPhase:
+      d.roomPhase === 'waiting' || d.roomPhase === 'swiping' || d.roomPhase === 'completed'
+        ? d.roomPhase
+        : d.confirmedPlan
+          ? 'completed'
+          : 'swiping',
     activity: (d.activity as RoomData['activity']) || 'Ăn uống',
     activities: Array.isArray(d.activities)
       ? (d.activities as RoomData['activities'])
@@ -476,10 +534,11 @@ export async function saveSharedRoomToFirestore(
   currentUid: string,
   syncScope: 'all' | 'planner' = 'all'
 ): Promise<void> {
-  if (room.isDemo) return;
+  if (room.isDemo || !db) return;
+  const firestore = db;
   const code = sanitizeDocId(room.code);
   const path = `rooms/${code}`;
-  const ref = doc(db, 'rooms', code);
+  const ref = doc(firestore, 'rooms', code);
   const safeTripPlanner = sanitizeTripPlannerForFirestore(room.tripPlanner);
   const safeConfirmedPlan = room.confirmedPlan
     ? (JSON.parse(JSON.stringify(room.confirmedPlan)) as RoomData['confirmedPlan'])
@@ -502,6 +561,7 @@ export async function saveSharedRoomToFirestore(
             isLocked: Boolean(room.isLocked),
             confirmedPlan: safeConfirmedPlan,
             status: room.status === 'expired' ? 'expired' : 'active',
+            roomPhase: room.roomPhase || (room.confirmedPlan ? 'completed' : 'swiping'),
             tripPlanner: safeTripPlanner,
             updatedAt: serverTimestamp(),
           });
@@ -517,25 +577,48 @@ export async function saveSharedRoomToFirestore(
           tripPlanner: safeTripPlanner,
           updatedAt: serverTimestamp(),
         });
-      } else if (!existingData.isLocked && existingData.status === 'active') {
+      } else if (
+        !existingData.isLocked &&
+        existingData.status === 'active' &&
+        existingData.roomPhase !== 'completed'
+      ) {
         await updateDoc(ref, {
           members: room.members.slice(0, 25),
           updatedAt: serverTimestamp(),
         });
       }
     } else {
+      const safePlaces = room.places.slice(0, 20);
+      const safePlaceIds = (
+        room.placeIds && room.placeIds.length > 0
+          ? room.placeIds
+          : safePlaces.map((p) => p.supabasePlaceId || p.id)
+      ).slice(0, 20);
+      const safeHostId = room.hostId || room.ownerId || currentUid;
+      const safeFilters = room.filters
+        ? (JSON.parse(JSON.stringify(room.filters)) as RoomData['filters'])
+        : {
+            area: clampString(room.area, 120, 'TP.HCM'),
+            categories: (room.activities || [room.activity]).slice(0, 6),
+          };
+
       await setDoc(ref, {
         code,
-        ownerId: room.ownerId || currentUid,
+        roomCode: code,
+        ownerId: safeHostId,
+        hostId: safeHostId,
         title: clampString(room.title, 120, 'Kèo đi chơi'),
         area: clampString(room.area, 120, 'TP.HCM'),
+        filters: safeFilters,
+        placeIds: safePlaceIds,
+        roomPhase: room.roomPhase || 'waiting',
         activity: clampString(room.activity, 40, 'Ăn uống'),
         activities: (room.activities || [room.activity]).slice(0, 6),
         enableTimeStep: Boolean(room.enableTimeStep),
         enableTripPlanner: Boolean(room.enableTripPlanner),
         features: room.features,
         days: room.days.slice(0, 14),
-        places: room.places.slice(0, 16),
+        places: safePlaces,
         members: room.members.slice(0, 25),
         isLocked: Boolean(room.isLocked),
         isDemo: false,
@@ -553,6 +636,7 @@ export async function saveSharedRoomToFirestore(
 }
 
 export async function fetchSharedRoomFromFirestore(roomCode: string): Promise<RoomData | null> {
+  if (!db) return null;
   const code = sanitizeDocId(roomCode.toUpperCase());
   const path = `rooms/${code}`;
   try {
@@ -569,6 +653,7 @@ export function subscribeSharedRoomFromFirestore(
   onData: (room: RoomData | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
   const code = sanitizeDocId(roomCode.toUpperCase());
   const path = `rooms/${code}`;
   return onSnapshot(

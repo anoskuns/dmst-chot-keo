@@ -137,6 +137,75 @@
         "updatedAt"
       ]
     },
+    "UserRoomHistory": {
+      "title": "UserRoomHistory",
+      "description": "Personal history of realtime Chot Keo group rooms joined or hosted by the user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "area": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["host", "member"]
+        },
+        "roomPhase": {
+          "type": "string",
+          "enum": ["waiting", "swiping", "completed"]
+        },
+        "matchedPlaceName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "matchedPlaceMapsUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "memberCount": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "roomCode",
+        "title",
+        "area",
+        "role",
+        "roomPhase",
+        "matchedPlaceName",
+        "matchedPlaceMapsUrl",
+        "memberCount",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
     "UserFavorite": {
       "title": "UserFavorite",
       "description": "A trip or venue bookmarked as a favorite by the authenticated user.",
@@ -192,7 +261,7 @@
     },
     "SharedRoom": {
       "title": "SharedRoom",
-      "description": "A collaborative Chot Keo room document persisted in Firestore for cross-session sync, optionally including multi-day Trip Planner state.",
+      "description": "A collaborative Chot Keo room document persisted in Firestore with fixed Supabase placeIds and realtime phase state.",
       "type": "object",
       "properties": {
         "code": {
@@ -201,7 +270,19 @@
           "maxLength": 32,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "roomCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -216,6 +297,17 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "filters": {
+          "type": "object"
+        },
+        "placeIds": {
+          "type": "array",
+          "description": "Up to 20 frozen Supabase/catalog place IDs for identical deck across members"
+        },
+        "roomPhase": {
+          "type": "string",
+          "enum": ["waiting", "swiping", "completed"]
         },
         "activity": {
           "type": "string",
@@ -290,6 +382,92 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RealtimeRoomMember": {
+      "title": "RealtimeRoomMember",
+      "description": "Live member presence and swipe progress inside a Chot Keo group room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "swipedCount": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "roomCode", "displayName", "photoURL", "isOnline", "swipedCount", "joinedAt", "updatedAt"]
+    },
+    "RealtimeRoomVote": {
+      "title": "RealtimeRoomVote",
+      "description": "Per-member place swipe vote (like/skip) stored under rooms/{roomCode}/votes/{placeId}_{uid}.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "placeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "vote": {
+          "type": "string",
+          "enum": ["like", "skip"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomCode", "placeId", "uid", "displayName", "photoURL", "vote", "updatedAt"]
     }
   },
   "firestore": {
@@ -305,6 +483,12 @@
       },
       "description": "Owner-only trip history subcollection linked to the user's UID."
     },
+    "/users/{userId}/roomHistory/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/UserRoomHistory"
+      },
+      "description": "Owner-only realtime group room history linked to the user's UID."
+    },
     "/users/{userId}/favorites/{favId}": {
       "schema": {
         "$ref": "#/entities/UserFavorite"
@@ -315,7 +499,19 @@
       "schema": {
         "$ref": "#/entities/SharedRoom"
       },
-      "description": "Shared room state accessed by exact room code for authenticated cross-session persistence."
+      "description": "Shared room state accessed by exact room code for authenticated realtime sync."
+    },
+    "/rooms/{roomCode}/members/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/RealtimeRoomMember"
+      },
+      "description": "Realtime room member presence and swipe progress subcollection."
+    },
+    "/rooms/{roomCode}/votes/{voteId}": {
+      "schema": {
+        "$ref": "#/entities/RealtimeRoomVote"
+      },
+      "description": "Realtime place votes subcollection keyed as {placeId}_{uid}."
     }
   }
 }

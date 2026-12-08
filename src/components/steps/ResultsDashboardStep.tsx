@@ -19,11 +19,14 @@ import {
   Users,
 } from 'lucide-react';
 import { BRAND_ASSETS } from '../../constants/brandAssets';
+import { trackPlaceAnalyticsEvent } from '../../services/publicCatalogService';
 import {
   ConfirmedPlaceChoice,
   ConfirmedPlan,
   ConfirmedSlotChoice,
   MemberRecord,
+  RealtimeRoomMember,
+  RealtimeRoomVote,
   RoomData,
   RoomStepId,
 } from '../../types/room';
@@ -44,10 +47,19 @@ import { PlaceImage } from '../PlaceImage';
 
 const MAX_LOCK_CHOICES = 2;
 
+function getLikerInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CK';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 interface ResultsDashboardStepProps {
   room: RoomData;
   currentMember: MemberRecord;
   stepNumber: number;
+  realtimeMembers?: RealtimeRoomMember[];
+  realtimeVotes?: RealtimeRoomVote[];
   onJumpToStep: (step: RoomStepId) => void;
   onToggleLock: () => void;
   onConfirmPlan: (plan: ConfirmedPlan) => void;
@@ -60,6 +72,8 @@ export function ResultsDashboardStep({
   room,
   currentMember,
   stepNumber,
+  realtimeMembers = [],
+  realtimeVotes = [],
   onJumpToStep,
   onToggleLock,
   onConfirmPlan,
@@ -79,6 +93,58 @@ export function ResultsDashboardStep({
     () => getMemberCompletionCount(room),
     [room]
   );
+
+  // Resolve avatars + names of every member who liked each place (realtime votes + room.members fallback)
+  const likersByPlaceId = useMemo(() => {
+    const memberPhotoByUid = new Map<string, string>();
+    for (const rm of realtimeMembers) {
+      if (rm.photoURL) memberPhotoByUid.set(rm.uid, rm.photoURL);
+    }
+
+    const map = new Map<string, Array<{ key: string; name: string; photoURL: string }>>();
+
+    for (const place of room.places) {
+      const seen = new Set<string>();
+      const list: Array<{ key: string; name: string; photoURL: string }> = [];
+
+      for (const vote of realtimeVotes) {
+        if (vote.placeId !== place.id || vote.vote !== 'like') continue;
+        if (seen.has(vote.uid)) continue;
+        seen.add(vote.uid);
+        list.push({
+          key: vote.uid,
+          name: vote.displayName,
+          photoURL: vote.photoURL || memberPhotoByUid.get(vote.uid) || '',
+        });
+      }
+
+      for (const member of room.members) {
+        if (member.placeVotes[place.id] !== 'like') continue;
+        const dedupKey = member.userId || member.id;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        list.push({
+          key: dedupKey,
+          name: member.nickname,
+          photoURL:
+            member.photoURL ||
+            (member.userId ? memberPhotoByUid.get(member.userId) || '' : ''),
+        });
+      }
+
+      map.set(place.id, list);
+    }
+    return map;
+  }, [room.places, room.members, realtimeMembers, realtimeVotes]);
+
+  const handleTrackOpenMaps = (supabasePlaceId?: string) => {
+    if (!supabasePlaceId) return;
+    trackPlaceAnalyticsEvent({
+      placeId: supabasePlaceId,
+      eventType: 'place_open_map',
+      roomId: room.code,
+    });
+  };
 
   const shareText = useMemo(
     () => buildShareSummaryText(room, timeSummary, budgetSummary, placeSummary),
@@ -567,6 +633,7 @@ export function ResultsDashboardStep({
                             href={mapsUrl}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => handleTrackOpenMaps(fullPlace?.supabasePlaceId)}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-orange-600 hover:bg-orange-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                           >
                             <span>Maps</span>
@@ -1025,6 +1092,43 @@ export function ResultsDashboardStep({
                             )}
                           </p>
 
+                          {(() => {
+                            const likers = likersByPlaceId.get(item.place.id) ?? [];
+                            if (likers.length === 0) return null;
+                            return (
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <div className="flex -space-x-1.5 shrink-0">
+                                  {likers.slice(0, 4).map((liker) =>
+                                    liker.photoURL ? (
+                                      <img
+                                        key={liker.key}
+                                        src={liker.photoURL}
+                                        alt={liker.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-5 h-5 rounded-full object-cover border border-white"
+                                      />
+                                    ) : (
+                                      <span
+                                        key={liker.key}
+                                        className="w-5 h-5 rounded-full bg-orange-100 text-orange-700 text-[9px] font-bold inline-flex items-center justify-center border border-white"
+                                      >
+                                        {getLikerInitials(liker.name)}
+                                      </span>
+                                    )
+                                  )}
+                                </div>
+                                <span className="text-[11px] text-slate-500 truncate">
+                                  {likers.length <= 3
+                                    ? `${likers.map((l) => l.name).join(', ')} đã thích`
+                                    : `${likers
+                                        .slice(0, 2)
+                                        .map((l) => l.name)
+                                        .join(', ')} và ${likers.length - 2} người khác đã thích`}
+                                </span>
+                              </div>
+                            );
+                          })()}
+
                           <div className="flex items-center justify-between gap-2 pt-0.5">
                             {isSelected ? (
                               <span className="text-xs font-bold text-emerald-700">
@@ -1044,11 +1148,14 @@ export function ResultsDashboardStep({
                               href={item.place.googleMapsUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleTrackOpenMaps(item.place.supabasePlaceId);
+                              }}
                               className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap py-1"
                             >
                               <MapPin className="w-3.5 h-3.5" />
-                              <span>Maps</span>
+                              <span>Google Maps</span>
                             </a>
                           </div>
                         </div>

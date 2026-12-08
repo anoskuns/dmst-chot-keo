@@ -1,0 +1,223 @@
+import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
+import { AppCheck, initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { Auth, getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
+
+type FirebaseEnvKey =
+  | 'VITE_FIREBASE_API_KEY'
+  | 'VITE_FIREBASE_AUTH_DOMAIN'
+  | 'VITE_FIREBASE_PROJECT_ID'
+  | 'VITE_FIREBASE_STORAGE_BUCKET'
+  | 'VITE_FIREBASE_MESSAGING_SENDER_ID'
+  | 'VITE_FIREBASE_APP_ID'
+  | 'VITE_FIREBASE_MEASUREMENT_ID'
+  | 'VITE_FIREBASE_DATABASE_ID'
+  | 'VITE_FIREBASE_RECAPTCHA_SITE_KEY';
+
+function readEnv(key: FirebaseEnvKey): string {
+  const value = import.meta.env[key];
+  if (typeof value !== 'string') return '';
+  return value
+    .trim()
+    .replace(/^["']+/, '')
+    .replace(/["',;]+$/, '')
+    .trim();
+}
+
+const REQUIRED_ENV_KEYS: ReadonlyArray<FirebaseEnvKey> = [
+  'VITE_FIREBASE_API_KEY',
+  'VITE_FIREBASE_AUTH_DOMAIN',
+  'VITE_FIREBASE_PROJECT_ID',
+  'VITE_FIREBASE_STORAGE_BUCKET',
+  'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  'VITE_FIREBASE_APP_ID',
+];
+
+export const missingFirebaseEnvVars: string[] = REQUIRED_ENV_KEYS.filter(
+  (key) => readEnv(key).length === 0
+);
+
+export const isFirebaseConfigured: boolean = missingFirebaseEnvVars.length === 0;
+
+let firebaseApp: FirebaseApp | null = null;
+let firebaseAuth: Auth | null = null;
+let firestoreDb: Firestore | null = null;
+let firebaseGoogleProvider: GoogleAuthProvider | null = null;
+let firebaseAppCheck: AppCheck | null = null;
+let firebaseInitError: string | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    const measurementId = readEnv('VITE_FIREBASE_MEASUREMENT_ID');
+    const databaseId = readEnv('VITE_FIREBASE_DATABASE_ID');
+    const recaptchaSiteKey = readEnv('VITE_FIREBASE_RECAPTCHA_SITE_KEY');
+
+    const config = {
+      apiKey: readEnv('VITE_FIREBASE_API_KEY'),
+      authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN'),
+      projectId: readEnv('VITE_FIREBASE_PROJECT_ID'),
+      storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET'),
+      messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
+      appId: readEnv('VITE_FIREBASE_APP_ID'),
+      ...(measurementId ? { measurementId } : {}),
+    };
+
+    firebaseApp = getApps().length > 0 ? getApp() : initializeApp(config);
+    firebaseAuth = getAuth(firebaseApp);
+
+    // Enable automatic long-polling fallback so Firestore stays connected inside iframes / strict proxies
+    try {
+      firestoreDb = initializeFirestore(
+        firebaseApp,
+        { experimentalAutoDetectLongPolling: true },
+        databaseId || undefined
+      );
+    } catch {
+      firestoreDb = databaseId
+        ? getFirestore(firebaseApp, databaseId)
+        : getFirestore(firebaseApp);
+    }
+
+    firebaseGoogleProvider = new GoogleAuthProvider();
+    firebaseGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
+    // Optional Firebase App Check (reCAPTCHA v3 / Enterprise) — activates only when site key is set
+    if (typeof window !== 'undefined' && recaptchaSiteKey) {
+      try {
+        firebaseAppCheck = initializeAppCheck(firebaseApp, {
+          provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+          isTokenAutoRefreshEnabled: true,
+        });
+      } catch {
+        // Keep app usable if App Check provider fails to initialize in restricted environments
+        firebaseAppCheck = null;
+      }
+    }
+  } catch (error) {
+    firebaseInitError =
+      error instanceof Error ? error.message : 'Không thể khởi tạo kết nối Firebase.';
+    firebaseApp = null;
+    firebaseAuth = null;
+    firestoreDb = null;
+    firebaseGoogleProvider = null;
+  }
+}
+
+export const app = firebaseApp;
+export const auth = firebaseAuth;
+export const db = firestoreDb;
+export const googleProvider = firebaseGoogleProvider;
+export const appCheck = firebaseAppCheck;
+export const isAppCheckEnabled = Boolean(firebaseAppCheck);
+export const firebaseInitializationError = firebaseInitError;
+export const isFirebaseReady = Boolean(firebaseApp && firebaseAuth && firestoreDb);
+
+export function requireFirestoreDb(): Firestore {
+  if (!firestoreDb) {
+    throw new Error(
+      'Firebase chưa được cấu hình. Vui lòng nạp đầy đủ biến VITE_FIREBASE_* trong Secrets.'
+    );
+  }
+  return firestoreDb;
+}
+
+export function requireFirebaseAuth(): Auth {
+  if (!firebaseAuth) {
+    throw new Error(
+      'Firebase Authentication chưa sẵn sàng. Vui lòng kiểm tra biến môi trường VITE_FIREBASE_*.'
+    );
+  }
+  return firebaseAuth;
+}
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const currentUser = firebaseAuth?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+let connectionTested = false;
+let firestoreOffline = false;
+
+export function isFirestoreClientOffline(): boolean {
+  return firestoreOffline;
+}
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  if (connectionTested || !firestoreDb) return !firestoreOffline;
+  connectionTested = true;
+  try {
+    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+    firestoreOffline = false;
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (message.includes('the client is offline')) {
+      firestoreOffline = true;
+      console.warn(
+        'Firestore chưa kết nối được tới server. Hãy kiểm tra Firestore Database đã được tạo và API Key cho phép Cloud Firestore API + tên miền hiện tại.'
+      );
+      return false;
+    }
+    // Permission denied means Firestore server IS reachable and Security Rules are active
+    firestoreOffline = false;
+    return true;
+  }
+}
+
+if (isFirebaseReady && typeof window !== 'undefined') {
+  void testFirestoreConnection();
+}

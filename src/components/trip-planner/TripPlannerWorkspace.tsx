@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import {
   Backpack,
   CalendarDays,
@@ -10,7 +10,6 @@ import {
   FileDown,
   MessageSquarePlus,
   Pencil,
-  SlidersHorizontal,
   Unlock,
   Wallet,
   X,
