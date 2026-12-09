@@ -7,6 +7,7 @@ import {
   validateVideoFile,
 } from '../lib/mediaValidation';
 import { formatSupabaseError, isSafeHttpUrl, requireSupabaseClient } from '../lib/supabase';
+import { invalidatePublicCatalogCache } from './publicCatalogService';
 import {
   AdminPlaceOption,
   AdminVideoWithPlace,
@@ -229,6 +230,7 @@ export async function saveAdminVideo(input: SaveVideoInput): Promise<AdminVideoW
     }
 
     const placeObj = Array.isArray(savedRow.places) ? savedRow.places[0] : savedRow.places;
+    invalidatePublicCatalogCache();
     return {
       ...savedRow,
       place_name: placeObj?.name ?? 'Không rõ địa điểm',
@@ -261,6 +263,7 @@ export async function updateVideoStatus(
   if (error) {
     throw new Error(formatSupabaseError(error, 'Không thể cập nhật trạng thái video.'));
   }
+  invalidatePublicCatalogCache();
   return data as PlaceVideoRow;
 }
 
@@ -274,4 +277,5 @@ export async function deleteAdminVideo(video: PlaceVideoRow): Promise<void> {
   if (video.storage_path) {
     await supabase.storage.from(PLACE_VIDEOS_BUCKET).remove([video.storage_path]);
   }
+  invalidatePublicCatalogCache();
 }

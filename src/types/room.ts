@@ -1,4 +1,11 @@
-export type ActivityType = 'Ăn uống' | 'Cà phê' | 'Vui chơi' | 'Dã ngoại/khác';
+export type ActivityType = string;
+
+export const DEFAULT_ACTIVITIES: ActivityType[] = [
+  'Ăn uống',
+  'Cà phê',
+  'Vui chơi',
+  'Dã ngoại/khác',
+];
 
 export type TimePeriodId = 'sang' | 'trua' | 'chieu' | 'toi';
 
@@ -52,6 +59,8 @@ export interface PlaceOption {
   supabasePlaceId?: string;
   name: string;
   category: ActivityType;
+  /** Exact category names assigned in Supabase Admin CMS (supports multi-category matching) */
+  categoryNames?: string[];
   area: string;
   priceMin: number;
   priceMax: number;
@@ -88,10 +97,24 @@ export interface MemberRecord {
 
 export type RoomPhase = 'waiting' | 'swiping' | 'completed';
 
+export type RoomPriceTier =
+  | 'all'
+  | 'under_50k'
+  | '50k_150k'
+  | '150k_300k'
+  | '300k_500k'
+  | 'over_500k'
+  | 'custom'
+  | 'budget'
+  | 'mid'
+  | 'premium';
+
 export interface RoomFilters {
   area: string;
   categories: ActivityType[];
-  priceTier?: 'all' | 'budget' | 'mid' | 'premium';
+  tags?: string[];
+  priceTier?: RoomPriceTier;
+  maxPriceVnd?: number | null;
 }
 
 export interface RealtimeRoomMember {
@@ -101,6 +124,9 @@ export interface RealtimeRoomMember {
   photoURL: string;
   isOnline: boolean;
   swipedCount: number;
+  availableSlots?: string[];
+  hasSubmittedTime?: boolean;
+  privateBudgetVnd?: number | null;
   joinedAtMs: number;
   updatedAtMs: number;
 }

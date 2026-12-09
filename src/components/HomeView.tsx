@@ -83,18 +83,18 @@ export function HomeView({
                 className="w-full h-full object-cover"
               />
             ) : (
-              <div className="relative w-full h-full flex items-center justify-center gap-2 sm:gap-4">
+              <div className="relative w-full h-full flex items-center justify-center gap-2 sm:gap-4 min-w-0">
                 <img
                   src={BRAND_ASSETS.mascotHero}
                   alt="Nhân vật Chốt Kèo sẵn sàng lên kèo cùng nhóm bạn"
                   referrerPolicy="no-referrer"
-                  className="h-64 sm:h-80 lg:h-[340px] w-auto object-contain drop-shadow-sm select-none"
+                  className="max-w-[58%] h-56 sm:h-80 lg:h-[340px] w-auto object-contain drop-shadow-sm select-none"
                 />
                 <img
                   src={BRAND_ASSETS.phoneVote}
                   alt="Bình chọn và chốt lịch trực quan trên điện thoại"
                   referrerPolicy="no-referrer"
-                  className="h-44 sm:h-56 lg:h-64 w-auto object-contain drop-shadow-sm select-none -ml-6 sm:-ml-4 mt-8"
+                  className="max-w-[44%] h-40 sm:h-56 lg:h-64 w-auto object-contain drop-shadow-sm select-none -ml-4 sm:-ml-4 mt-8"
                 />
               </div>
             )}

@@ -2,11 +2,11 @@ import { buildGoogleMapsSearchUrl } from '../data/demoData';
 import { isSafeTikTokEmbedUrl } from '../lib/mediaValidation';
 import { getSupabaseClient, isSafeHttpUrl, isSupabaseConfigured } from '../lib/supabase';
 import { AnalyticsEventType } from '../types/admin';
-import { ActivityType, PlaceOption, PlaceRealVideo } from '../types/room';
+import { ActivityType, PlaceOption, PlaceRealVideo, RoomPriceTier } from '../types/room';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_KEY = 'chotkeo_analytics_session_v1';
-const CATALOG_CACHE_TTL_MS = 60_000;
+const CATALOG_CACHE_TTL_MS = 30_000;
 
 export interface PublicAreaOption {
   id: string;
@@ -14,8 +14,22 @@ export interface PublicAreaOption {
   slug: string;
 }
 
+export interface PublicCategoryOption {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface PublicTagOption {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 export interface PublicCatalogData {
   areas: PublicAreaOption[];
+  categories: PublicCategoryOption[];
+  tags: PublicTagOption[];
   places: PlaceOption[];
   fetchedAt: number;
 }
@@ -58,17 +72,49 @@ interface RawPublicPlace {
 let cachedCatalog: PublicCatalogData | null = null;
 let inFlightCatalogPromise: Promise<PublicCatalogData | null> | null = null;
 
+/**
+ * Clears the cached public catalog so newly published/edited places from Admin
+ * appear immediately when creating rooms or browsing Solo mode.
+ */
+export function invalidatePublicCatalogCache(): void {
+  cachedCatalog = null;
+  inFlightCatalogPromise = null;
+}
+
 function mapCategoryToActivityType(categoryNames: string[]): ActivityType {
   for (const raw of categoryNames) {
     const lower = raw.toLowerCase();
-    if (lower.includes('cà phê') || lower.includes('cafe') || lower.includes('trà')) {
+    if (
+      lower.includes('cà phê') ||
+      lower.includes('cafe') ||
+      lower.includes('coffee') ||
+      lower.includes('trà') ||
+      lower.includes('tea') ||
+      lower.includes('matcha') ||
+      lower.includes('bakery') ||
+      lower.includes('bánh ngọt') ||
+      lower.includes('rooftop')
+    ) {
       return 'Cà phê';
     }
     if (
       lower.includes('vui chơi') ||
       lower.includes('boardgame') ||
       lower.includes('giải trí') ||
-      lower.includes('karaoke')
+      lower.includes('karaoke') ||
+      lower.includes('bar') ||
+      lower.includes('pub') ||
+      lower.includes('lounge') ||
+      lower.includes('bida') ||
+      lower.includes('billiard') ||
+      lower.includes('bowling') ||
+      lower.includes('workshop') ||
+      lower.includes('cinema') ||
+      lower.includes('rạp') ||
+      lower.includes('phim') ||
+      lower.includes('escape') ||
+      lower.includes('check-in') ||
+      lower.includes('photobooth')
     ) {
       return 'Vui chơi';
     }
@@ -76,11 +122,30 @@ function mapCategoryToActivityType(categoryNames: string[]): ActivityType {
       lower.includes('dã ngoại') ||
       lower.includes('picnic') ||
       lower.includes('camping') ||
+      lower.includes('cắm trại') ||
+      lower.includes('du lịch') ||
+      lower.includes('biển') ||
+      lower.includes('núi') ||
+      lower.includes('công viên') ||
+      lower.includes('trekking') ||
       lower.includes('khác')
     ) {
       return 'Dã ngoại/khác';
     }
-    if (lower.includes('ăn uống') || lower.includes('ẩm thực') || lower.includes('quán ăn')) {
+    if (
+      lower.includes('ăn uống') ||
+      lower.includes('ẩm thực') ||
+      lower.includes('quán ăn') ||
+      lower.includes('nhà hàng') ||
+      lower.includes('bbq') ||
+      lower.includes('nướng') ||
+      lower.includes('lẩu') ||
+      lower.includes('ốc') ||
+      lower.includes('hải sản') ||
+      lower.includes('buffet') ||
+      lower.includes('bistro') ||
+      lower.includes('ăn vặt')
+    ) {
       return 'Ăn uống';
     }
   }
@@ -176,7 +241,8 @@ function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
     id: row.id,
     supabasePlaceId: row.id,
     name: row.name,
-    category,
+    category: catNames[0] || category,
+    categoryNames: catNames.length > 0 ? catNames : [category],
     area: row.address ? `${areaName} · ${row.address}` : areaName,
     priceMin: minPrice,
     priceMax: maxPrice,
@@ -216,19 +282,29 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
     return cachedCatalog;
   }
 
-  if (inFlightCatalogPromise) return inFlightCatalogPromise;
+  if (!forceRefresh && inFlightCatalogPromise) return inFlightCatalogPromise;
 
   inFlightCatalogPromise = (async () => {
     const supabase = getSupabaseClient();
     if (!supabase) return null;
 
     try {
-      const [areasRes, placesRes] = await Promise.all([
+      const [areasRes, categoriesRes, tagsRes, placesRes] = await Promise.all([
         supabase
           .from('areas')
           .select('id, name, slug')
           .eq('is_active', true)
           .order('display_order', { ascending: true })
+          .order('name', { ascending: true }),
+        supabase
+          .from('categories')
+          .select('id, name, slug')
+          .eq('is_active', true)
+          .order('display_order', { ascending: true })
+          .order('name', { ascending: true }),
+        supabase
+          .from('tags')
+          .select('id, name, slug')
           .order('name', { ascending: true }),
         supabase
           .from('places')
@@ -244,12 +320,18 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
       }
 
       const areas = (areasRes.data ?? []) as PublicAreaOption[];
+      const categories = categoriesRes.error
+        ? []
+        : ((categoriesRes.data ?? []) as PublicCategoryOption[]);
+      const tags = tagsRes.error ? [] : ((tagsRes.data ?? []) as PublicTagOption[]);
       const places = ((placesRes.data ?? []) as unknown as RawPublicPlace[]).map(
         mapRawPlaceToOption
       );
 
       cachedCatalog = {
         areas,
+        categories,
+        tags,
         places,
         fetchedAt: Date.now(),
       };
@@ -264,55 +346,110 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
   return inFlightCatalogPromise;
 }
 
+function matchesRoomPriceTier(
+  place: PlaceOption,
+  priceTier: RoomPriceTier,
+  customMaxPriceVnd?: number | null
+): boolean {
+  if (priceTier === 'all') return true;
+  if (priceTier === 'custom') {
+    if (!customMaxPriceVnd || customMaxPriceVnd <= 0) return true;
+    return place.priceMin <= customMaxPriceVnd;
+  }
+  if (priceTier === 'under_50k') return place.priceMin <= 50_000;
+  if (priceTier === '50k_150k') return place.priceMin <= 150_000 && place.priceMax >= 40_000;
+  if (priceTier === '150k_300k') return place.priceMin <= 300_000 && place.priceMax >= 120_000;
+  if (priceTier === '300k_500k') return place.priceMin <= 500_000 && place.priceMax >= 250_000;
+  if (priceTier === 'over_500k') return place.priceMax >= 500_000;
+  // Legacy tier support
+  if (priceTier === 'budget') return place.priceMin <= 100_000;
+  if (priceTier === 'mid') return place.priceMin <= 250_000 && place.priceMax >= 80_000;
+  if (priceTier === 'premium') return place.priceMax >= 200_000;
+  return true;
+}
+
+function matchesSelectedCategories(place: PlaceOption, selectedCategories: ActivityType[]): boolean {
+  if (selectedCategories.length === 0) return true;
+  const selectedNorm = selectedCategories.map(normalizeVietnameseText);
+  const placeCats = [
+    ...(place.categoryNames ?? []),
+    place.category,
+    mapCategoryToActivityType(place.categoryNames ?? [place.category]),
+  ].map(normalizeVietnameseText);
+
+  return selectedNorm.some((sel) =>
+    placeCats.some((pc) => pc === sel || pc.includes(sel) || sel.includes(pc))
+  );
+}
+
+function countMatchedTags(place: PlaceOption, selectedTags: string[]): number {
+  if (selectedTags.length === 0) return 0;
+  const placeTagNorm = (place.tags ?? []).map(normalizeVietnameseText);
+  const placeHaystack = normalizeVietnameseText(
+    `${place.name} ${place.description} ${(place.categoryNames ?? []).join(' ')}`
+  );
+  let hits = 0;
+  for (const tag of selectedTags) {
+    const normTag = normalizeVietnameseText(tag);
+    if (
+      placeTagNorm.some((pt) => pt === normTag || pt.includes(normTag) || normTag.includes(pt)) ||
+      placeHaystack.includes(normTag)
+    ) {
+      hits += 1;
+    }
+  }
+  return hits;
+}
+
 /**
- * Matches published Supabase places by area and selected activities.
- * Prioritizes exact area + activity matches, then activity matches.
+ * Matches published Supabase places by area, dynamic Admin categories, tags, and price tier.
+ * Returns all matching places up to the Firestore-safe cap (default 60).
  */
 export function selectCatalogPlacesForRoom(
   catalogPlaces: PlaceOption[],
   area: string,
   activities: ActivityType[],
-  maxCount = 12,
-  priceTier: 'all' | 'budget' | 'mid' | 'premium' = 'all'
+  maxCount = 60,
+  priceTier: RoomPriceTier = 'all',
+  selectedTags: string[] = [],
+  customMaxPriceVnd: number | null = null
 ): PlaceOption[] {
   if (catalogPlaces.length === 0) return [];
   const normArea = normalizeVietnameseText(area);
-  const selectedSet = new Set(activities);
-
-  const matchesPriceTier = (place: PlaceOption): boolean => {
-    if (priceTier === 'all') return true;
-    if (priceTier === 'budget') return place.priceMin <= 100_000;
-    if (priceTier === 'mid') return place.priceMin <= 250_000 && place.priceMax >= 80_000;
-    if (priceTier === 'premium') return place.priceMax >= 200_000;
-    return true;
-  };
 
   const scored = catalogPlaces.map((place) => {
     const normPlaceArea = normalizeVietnameseText(place.area);
+    const areaPrefix = normPlaceArea.split('·')[0].trim();
     const areaMatch =
       normArea.length > 0 &&
-      (normPlaceArea.includes(normArea) || normArea.includes(normPlaceArea.split('·')[0].trim()));
-    const activityMatch = selectedSet.size === 0 || selectedSet.has(place.category);
-    const priceMatch = matchesPriceTier(place);
+      (normPlaceArea.includes(normArea) || (areaPrefix.length > 0 && normArea.includes(areaPrefix)));
+    const activityMatch = matchesSelectedCategories(place, activities);
+    const tagHits = countMatchedTags(place, selectedTags);
+    const priceMatch = matchesRoomPriceTier(place, priceTier, customMaxPriceVnd);
 
     let score = 0;
     if (areaMatch) score += 50;
-    if (activityMatch) score += 30;
+    if (activityMatch) score += 35;
+    score += tagHits * 25;
     if (priceTier !== 'all' && priceMatch) score += 25;
     if ((place.realVideos?.length ?? 0) > 0) score += 10;
     if (place.imageUrl) score += 5;
 
-    return { place, areaMatch, activityMatch, priceMatch, score };
+    return { place, areaMatch, activityMatch, tagHits, priceMatch, score };
   });
 
-  // Prefer places matching at least area or activity; prioritize exact priceTier matches when selected
-  const relevant = scored
-    .filter((item) => item.areaMatch || item.activityMatch)
+  // Strict price filter when a specific price tier/custom max is selected (if any match exists)
+  const baseMatched = scored.filter(
+    (item) => item.areaMatch || item.activityMatch || item.tagHits > 0
+  );
+  const priceFiltered =
+    priceTier !== 'all' ? baseMatched.filter((item) => item.priceMatch) : baseMatched;
+  const finalPool = priceFiltered.length > 0 ? priceFiltered : baseMatched;
+
+  return finalPool
     .sort((a, b) => b.score - a.score)
     .slice(0, maxCount)
     .map((item) => item.place);
-
-  return relevant;
 }
 
 export function selectCatalogPlacesForSolo(
@@ -321,42 +458,51 @@ export function selectCatalogPlacesForSolo(
     desire: string;
     area: string;
     activities: ActivityType[];
+    tags?: string[];
     maxBudgetVnd: number;
   },
-  maxCount = 12
+  maxCount = Number.POSITIVE_INFINITY
 ): PlaceOption[] {
   if (catalogPlaces.length === 0) return [];
   const normArea = normalizeVietnameseText(params.area);
   const normDesire = normalizeVietnameseText(params.desire);
   const desireTokens = normDesire.split(/\s+/).filter((t) => t.length >= 2);
-  const selectedSet = new Set(params.activities);
+  const selectedTags = params.tags ?? [];
 
   const scored = catalogPlaces.map((place) => {
     const normPlaceArea = normalizeVietnameseText(place.area);
+    const areaPrefix = normPlaceArea.split('·')[0].trim();
     const haystack = normalizeVietnameseText(
-      `${place.name} ${place.description} ${place.tags.join(' ')} ${place.category}`
+      `${place.name} ${place.description} ${place.tags.join(' ')} ${(place.categoryNames ?? []).join(' ')} ${place.category}`
     );
 
-    const areaMatch = normArea.length > 0 && normPlaceArea.includes(normArea);
-    const activityMatch = selectedSet.size === 0 || selectedSet.has(place.category);
+    const areaMatch =
+      normArea.length > 0 &&
+      (normPlaceArea.includes(normArea) || (areaPrefix.length > 0 && normArea.includes(areaPrefix)));
+    const activityMatch = matchesSelectedCategories(place, params.activities);
+    const tagHits = countMatchedTags(place, selectedTags);
     const desireHits = desireTokens.filter((token) => haystack.includes(token)).length;
     const budgetMatch = place.priceMin <= params.maxBudgetVnd;
 
     let score = 0;
     if (areaMatch) score += 45;
-    if (activityMatch) score += 25;
+    if (activityMatch) score += 30;
+    score += tagHits * 25;
     score += desireHits * 20;
     if (budgetMatch) score += 15;
     if ((place.realVideos?.length ?? 0) > 0) score += 10;
 
-    return { place, matched: areaMatch || activityMatch || desireHits > 0, score };
+    return {
+      place,
+      matched: areaMatch || activityMatch || tagHits > 0 || desireHits > 0,
+      score,
+    };
   });
 
-  return scored
-    .filter((item) => item.matched)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxCount)
-    .map((item) => item.place);
+  const sorted = scored.filter((item) => item.matched).sort((a, b) => b.score - a.score);
+  return (Number.isFinite(maxCount) ? sorted.slice(0, maxCount) : sorted).map(
+    (item) => item.place
+  );
 }
 
 /* ==================== PUBLIC ANALYTICS TRACKING ==================== */

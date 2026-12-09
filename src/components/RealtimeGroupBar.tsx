@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Play, Share2, Users } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Play, Share2, Users, Wifi, WifiOff } from 'lucide-react';
 import {
   MemberRecord,
   RealtimeRoomMember,
@@ -13,11 +13,15 @@ import {
   shareInviteLink,
 } from '../utils/calculations';
 
+export type RealtimeSyncStatus = 'connecting' | 'live' | 'error';
+
 interface RealtimeGroupBarProps {
   room: RoomData;
   currentMember: MemberRecord;
   realtimeMembers: RealtimeRoomMember[];
   realtimeVotes?: RealtimeRoomVote[];
+  syncStatus?: RealtimeSyncStatus;
+  syncError?: string | null;
   onStartSwiping?: () => void;
 }
 
@@ -43,6 +47,8 @@ export function RealtimeGroupBar({
   currentMember,
   realtimeMembers,
   realtimeVotes = [],
+  syncStatus = 'connecting',
+  syncError = null,
   onStartSwiping,
 }: RealtimeGroupBarProps) {
   const [feedback, setFeedback] = useState<string>('');
@@ -107,7 +113,9 @@ export function RealtimeGroupBar({
         name: rt?.displayName || member.nickname,
         photoURL: rt?.photoURL || member.photoURL || '',
         isOnline: rt ? rt.isOnline : Boolean(member.isOnline),
-        isHost: member.isHost || (Boolean(uid) && uid === room.hostId),
+        isHost: room.isDemo
+          ? member.isHost
+          : Boolean(uid) && (uid === room.hostId || uid === room.ownerId),
         isCurrentUser:
           member.id === currentMember.id ||
           (Boolean(uid) && uid === currentMember.userId),
@@ -179,6 +187,28 @@ export function RealtimeGroupBar({
           <span className="font-mono text-xs font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
             #{room.code}
           </span>
+          {syncStatus === 'live' && (
+            <span
+              title="Đang đồng bộ realtime với Firebase Firestore"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 whitespace-nowrap"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <Wifi className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Live</span>
+            </span>
+          )}
+          {syncStatus === 'connecting' && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+              <span>Đang kết nối...</span>
+            </span>
+          )}
+          {syncStatus === 'error' && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-800 whitespace-nowrap">
+              <WifiOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Mất đồng bộ</span>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -214,6 +244,19 @@ export function RealtimeGroupBar({
           </button>
         </div>
       </div>
+
+      {syncStatus === 'error' && (
+        <div
+          role="alert"
+          className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-800 flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>
+            {syncError ||
+              'Không thể đồng bộ realtime với Firebase Firestore. Các thay đổi hiện chỉ lưu tạm trên máy bạn.'}
+          </span>
+        </div>
+      )}
 
       {feedback && (
         <p role="status" className="text-xs font-medium text-emerald-700">

@@ -63,6 +63,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
   const [desire, setDesire] = useState('');
   const [area, setArea] = useState('Gần KTX Khu A');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống', 'Cà phê']);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [budgetVnd, setBudgetVnd] = useState<number>(250_000);
   const [rawBudgetInput, setRawBudgetInput] = useState<string>('250.000');
   const [budgetError, setBudgetError] = useState('');
@@ -78,7 +79,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
 
   useEffect(() => {
     let active = true;
-    void fetchPublicCatalog().then((data) => {
+    void fetchPublicCatalog(true).then((data) => {
       if (active && data) setCatalog(data);
     });
     return () => {
@@ -88,6 +89,11 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
 
   const areaPresets =
     catalog && catalog.areas.length > 0 ? catalog.areas.map((a) => a.name) : AREA_PRESETS;
+  const activityOptions =
+    catalog && catalog.categories.length > 0
+      ? catalog.categories.map((c) => c.name)
+      : ACTIVITIES;
+  const tagOptions = catalog?.tags ?? [];
 
   const toggleActivity = (item: ActivityType) => {
     setActivities((prev) =>
@@ -96,6 +102,12 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
           ? prev
           : prev.filter((a) => a !== item)
         : [...prev, item]
+    );
+  };
+
+  const toggleTag = (tagName: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
     );
   };
 
@@ -111,28 +123,26 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
             desire: desire.trim(),
             area: area.trim() || 'Quận 1',
             activities,
+            tags: selectedTags,
             maxBudgetVnd: targetBudget,
           },
-          12
+          Number.POSITIVE_INFINITY
         )
       : [];
 
-    const { places: fallbackPlaces } = buildPlacesForSolo({
-      desire: desire.trim(),
-      area: area.trim() || 'Quận 1',
-      activities,
-      maxBudgetVnd: targetBudget,
-      excludeIds: excludeBaseIds,
-    });
-
-    const seenNames = new Set(liveMatches.map((p) => p.name.trim().toLowerCase()));
-    const combinedPlaces: PlaceOption[] = [...liveMatches];
-    for (const item of fallbackPlaces) {
-      if (combinedPlaces.length >= 12) break;
-      if (!seenNames.has(item.name.trim().toLowerCase())) {
-        seenNames.add(item.name.trim().toLowerCase());
-        combinedPlaces.push(item);
-      }
+    let combinedPlaces: PlaceOption[];
+    if (liveMatches.length > 0) {
+      // Show ALL matching real places from Admin Supabase without capping at 12
+      combinedPlaces = liveMatches;
+    } else {
+      const { places: fallbackPlaces } = buildPlacesForSolo({
+        desire: desire.trim(),
+        area: area.trim() || 'Quận 1',
+        activities,
+        maxBudgetVnd: targetBudget,
+        excludeIds: excludeBaseIds,
+      });
+      combinedPlaces = fallbackPlaces;
     }
 
     setRecommendedPlaces(combinedPlaces);
@@ -323,11 +333,11 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
               </div>
             </div>
 
-            {/* Activity Tags */}
+            {/* Activity Categories (Synced from Admin CMS) */}
             <div className="space-y-2">
-              <span className="block text-sm font-semibold text-slate-900">Tag hoạt động</span>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {ACTIVITIES.map((item) => {
+              <span className="block text-sm font-semibold text-slate-900">Loại hoạt động</span>
+              <div className="flex flex-wrap gap-2">
+                {activityOptions.map((item) => {
                   const active = activities.includes(item);
                   return (
                     <button
@@ -335,7 +345,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                       type="button"
                       aria-pressed={active}
                       onClick={() => toggleActivity(item)}
-                      className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border inline-flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                         active
                           ? 'bg-orange-600 text-white border-orange-600'
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -348,6 +358,35 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                 })}
               </div>
             </div>
+
+            {/* Dynamic Tags from Admin CMS */}
+            {tagOptions.length > 0 && (
+              <div className="space-y-2">
+                <span className="block text-sm font-semibold text-slate-900">
+                  Tags gợi ý <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {tagOptions.map((tag) => {
+                    const active = selectedTags.includes(tag.name);
+                    return (
+                      <button
+                        key={tag.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => toggleTag(tag.name)}
+                        className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                        }`}
+                      >
+                        #{tag.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <BudgetSliderInput
               id="solo-budget"

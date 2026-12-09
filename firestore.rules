@@ -1,4 +1,58 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Chốt Kèo (Firestore Security Rules)
+// ===============================================================
+//
+// Collection: /users/{userId} (Strict Owner-Only PII Isolation)
+//   - uid: string (immutable, == userId == request.auth.uid)
+//   - displayName: string (1..80)
+//   - email: string (<= 160, PII)
+//   - photoURL: string (<= 600)
+//   - bio: string (<= 300)
+//   - authProvider: 'google' | 'password' (immutable)
+//   - createdAt: timestamp (immutable, == request.time on create)
+//   - updatedAt: timestamp (== request.time)
+//
+// Subcollections under /users/{userId}:
+//   - /trips/{tripId}: owner-only trip summaries
+//   - /roomHistory/{roomCode}: owner-only room participation history
+//   - /favorites/{favId}: owner-only immutable favorite records
+//
+// Collection: /rooms/{roomCode} (Realtime Group Rooms)
+//   - code, roomCode: string (2..32, immutable, == roomCode)
+//   - ownerId, hostId: string (immutable, == creator uid)
+//   - title: string (1..120), area: string (1..120)
+//   - filters: map (optional), placeIds: list<string> (optional, <= 60, immutable)
+//   - roomPhase: 'waiting' | 'swiping' | 'completed' (host-only update)
+//   - activity: string (1..80), activities: list<string> (<= 15)
+//   - enableTimeStep: bool, enableTripPlanner: bool (optional)
+//   - features: map { time: bool, budget: bool, places: bool }
+//   - days: list (<= 14), places: list (<= 60)
+//   - members: list (1..25; size == 1 & members[0].userId == creator on create; host-only update)
+//   - isLocked: bool, isDemo: false (demo rooms are local-only)
+//   - status: 'active' | 'expired' (host-only update)
+//   - confirmedPlan: map | null (host-only update)
+//   - tripPlanner: map | null (host or enrolled room member while active)
+//   - createdAtIso: string (<= 64, immutable), createdAt: timestamp (immutable), updatedAt: timestamp
+//
+// Subcollection: /rooms/{roomCode}/members/{memberUid} (Strict Self-Owned)
+//   - uid: string (immutable, == memberUid == request.auth.uid)
+//   - roomCode: string (immutable, == roomCode)
+//   - displayName: string (1..80), photoURL: string (<= 600), isOnline: bool
+//   - swipedCount: int (0..100, open-room update only)
+//   - availableSlots: list<string> (optional, <= 60, open-room update only)
+//   - hasSubmittedTime: bool (optional, open-room update only)
+//   - privateBudgetVnd: number (0..500000000) | null (optional, open-room update only)
+//   - joinedAt: timestamp (immutable), updatedAt: timestamp
+//
+// Subcollection: /rooms/{roomCode}/votes/{voteId} (Strict Enrolled-Member Self-Owned)
+//   - voteId == placeId + '_' + request.auth.uid
+//   - roomCode: string (immutable), placeId: string (immutable), uid: string (immutable)
+//   - displayName: string (1..80), photoURL: string (<= 600)
+//   - vote: 'like' | 'skip', updatedAt: timestamp
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
     // Pillar 0: Global default-deny safety net
@@ -11,16 +65,22 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    // Authenticated non-anonymous user (supports Google OAuth and Email/Password,
+    // including accounts with email_verified == false, while blocking anonymous sessions).
+    function isAuthenticatedUser() {
+      return isSignedIn() &&
+        (!('firebase' in request.auth.token) ||
+          (request.auth.token.firebase is map &&
+            (!('sign_in_provider' in request.auth.token.firebase) ||
+              request.auth.token.firebase.sign_in_provider != 'anonymous')));
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+    function isAuthenticatedOwner(userId) {
+      return isAuthenticatedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -43,14 +103,37 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/rooms/$(roomCode));
     }
 
+    function isRoomOwner(roomCode) {
+      return roomExists(roomCode) &&
+        get(/databases/$(database)/documents/rooms/$(roomCode)).data.ownerId == request.auth.uid;
+    }
+
+    function isRoomMember(roomCode) {
+      return exists(/databases/$(database)/documents/rooms/$(roomCode)/members/$(request.auth.uid));
+    }
+
+    function roomDataIsOpen(data) {
+      return data.status == 'active' &&
+        data.isLocked == false &&
+        (!('roomPhase' in data) || data.roomPhase != 'completed');
+    }
+
     function roomIsOpenForVoting(roomCode) {
       return roomExists(roomCode) &&
-        get(/databases/$(database)/documents/rooms/$(roomCode)).data.status == 'active' &&
-        get(/databases/$(database)/documents/rooms/$(roomCode)).data.isLocked == false;
+        roomDataIsOpen(get(/databases/$(database)/documents/rooms/$(roomCode)).data);
     }
 
     function isValidStringList(arr, maxLen) {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidRoomFeatures(features) {
+      return features is map &&
+        features.keys().hasAll(['time', 'budget', 'places']) &&
+        features.keys().hasOnly(['time', 'budget', 'places']) &&
+        features.time is bool &&
+        features.budget is bool &&
+        features.places is bool;
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
@@ -89,7 +172,7 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.area is string && data.area.size() >= 1 && data.area.size() <= 120 &&
         data.coverImage is string && data.coverImage.size() <= 600 &&
-        isValidStringList(data.activities, 6) &&
+        isValidStringList(data.activities, 15) &&
         data.eventDate is string && data.eventDate.size() <= 100 &&
         isValidStringList(data.memberNames, 20) &&
         data.role in ['creator', 'participant'] &&
@@ -201,18 +284,18 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.area is string && data.area.size() >= 1 && data.area.size() <= 120 &&
         (!('filters' in data) || data.filters is map) &&
-        (!('placeIds' in data) || isValidStringList(data.placeIds, 20)) &&
+        (!('placeIds' in data) || isValidStringList(data.placeIds, 60)) &&
         (!('roomPhase' in data) || data.roomPhase in ['waiting', 'swiping', 'completed']) &&
-        data.activity is string && data.activity.size() >= 1 && data.activity.size() <= 40 &&
-        isValidStringList(data.activities, 6) &&
+        data.activity is string && data.activity.size() >= 1 && data.activity.size() <= 80 &&
+        isValidStringList(data.activities, 15) &&
         data.enableTimeStep is bool &&
         (!('enableTripPlanner' in data) || data.enableTripPlanner is bool) &&
-        data.features is map &&
+        isValidRoomFeatures(data.features) &&
         data.days is list && data.days.size() <= 14 &&
-        data.places is list && data.places.size() <= 20 &&
+        data.places is list && data.places.size() <= 60 &&
         data.members is list && data.members.size() >= 1 && data.members.size() <= 25 &&
         data.isLocked is bool &&
-        data.isDemo is bool &&
+        data.isDemo is bool && data.isDemo == false &&
         data.status in ['active', 'expired'] &&
         (data.confirmedPlan == null || data.confirmedPlan is map) &&
         (!('tripPlanner' in data) || data.tripPlanner == null || isValidTripPlannerMap(data.tripPlanner)) &&
@@ -226,7 +309,9 @@ service cloud.firestore {
           'uid', 'roomCode', 'displayName', 'photoURL', 'isOnline', 'swipedCount', 'joinedAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'roomCode', 'displayName', 'photoURL', 'isOnline', 'swipedCount', 'joinedAt', 'updatedAt'
+          'uid', 'roomCode', 'displayName', 'photoURL', 'isOnline', 'swipedCount',
+          'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd',
+          'joinedAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == memberUid && data.uid == request.auth.uid && isValidId(data.uid) &&
         data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 2 && data.roomCode.size() <= 32 && isValidId(data.roomCode) &&
@@ -234,6 +319,9 @@ service cloud.firestore {
         data.photoURL is string && data.photoURL.size() <= 600 &&
         data.isOnline is bool &&
         data.swipedCount is int && data.swipedCount >= 0 && data.swipedCount <= 100 &&
+        (!('availableSlots' in data) || (isValidStringList(data.availableSlots, 60) && (data.availableSlots.size() == 0 || data.availableSlots[0].size() <= 32))) &&
+        (!('hasSubmittedTime' in data) || data.hasSubmittedTime is bool) &&
+        (!('privateBudgetVnd' in data) || data.privateBudgetVnd == null || (data.privateBudgetVnd is number && data.privateBudgetVnd >= 0 && data.privateBudgetVnd <= 500000000)) &&
         data.joinedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -260,13 +348,13 @@ service cloud.firestore {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
-      allow create: if isVerifiedOwner(userId) &&
+      allow create: if isAuthenticatedOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedOwner(userId) &&
+      allow update: if isAuthenticatedOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
@@ -284,7 +372,7 @@ service cloud.firestore {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(tripId);
         allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isAuthenticatedOwner(userId) &&
           isValidId(userId) &&
           isValidId(tripId) &&
           isValidUserTrip(incoming(), userId) &&
@@ -292,7 +380,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           parentUserExists(userId);
 
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isAuthenticatedOwner(userId) &&
           isValidId(userId) &&
           isValidId(tripId) &&
           isValidUserTrip(incoming(), userId) &&
@@ -311,7 +399,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(tripId) && parentUserExists(userId);
+        allow delete: if isAuthenticatedOwner(userId) && isValidId(userId) && isValidId(tripId) && parentUserExists(userId);
       }
 
       // --- Subcollection: /users/{userId}/roomHistory/{roomCode} ---
@@ -319,7 +407,7 @@ service cloud.firestore {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(roomCode);
         allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isAuthenticatedOwner(userId) &&
           isValidId(userId) &&
           isValidId(roomCode) &&
           isValidUserRoomHistory(incoming(), userId, roomCode) &&
@@ -327,7 +415,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           parentUserExists(userId);
 
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isAuthenticatedOwner(userId) &&
           isValidId(userId) &&
           isValidId(roomCode) &&
           isValidUserRoomHistory(incoming(), userId, roomCode) &&
@@ -341,7 +429,7 @@ service cloud.firestore {
             'matchedPlaceMapsUrl', 'memberCount', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(roomCode) && parentUserExists(userId);
+        allow delete: if isAuthenticatedOwner(userId) && isValidId(userId) && isValidId(roomCode) && parentUserExists(userId);
       }
 
       // --- Subcollection: /users/{userId}/favorites/{favId} ---
@@ -349,7 +437,7 @@ service cloud.firestore {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(favId);
         allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isAuthenticatedOwner(userId) &&
           isValidId(userId) &&
           isValidId(favId) &&
           isValidUserFavorite(incoming(), userId) &&
@@ -358,7 +446,7 @@ service cloud.firestore {
 
         allow update: if false;
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(favId) && parentUserExists(userId);
+        allow delete: if isAuthenticatedOwner(userId) && isValidId(userId) && isValidId(favId) && parentUserExists(userId);
       }
     }
 
@@ -367,15 +455,19 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(roomCode);
       allow list: if false;
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isAuthenticatedUser() &&
         isValidId(roomCode) &&
         isValidSharedRoom(incoming(), roomCode) &&
         incoming().ownerId == request.auth.uid &&
         (!('hostId' in incoming()) || incoming().hostId == request.auth.uid) &&
+        incoming().members.size() == 1 &&
+        incoming().members[0] is map &&
+        'userId' in incoming().members[0] &&
+        incoming().members[0].userId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isAuthenticatedUser() &&
         isValidId(roomCode) &&
         isValidSharedRoom(incoming(), roomCode) &&
         incoming().ownerId == existing().ownerId &&
@@ -391,41 +483,37 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'members', 'isLocked', 'confirmedPlan', 'status', 'roomPhase', 'tripPlanner', 'updatedAt'
             ])) ||
-          // Tier 2A (Participant): Can sync schedule/budget/member entry while room is active, unlocked & not completed
-          (!existing().isLocked &&
+          // Tier 2B (Enrolled Participant in Trip Planner): Can update Trip Planner items while active
+          (isRoomMember(roomCode) &&
             existing().status == 'active' &&
-            (!('roomPhase' in existing()) || existing().roomPhase != 'completed') &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'members', 'updatedAt'
-            ])) ||
-          // Tier 2B (Participant in Trip Planner): Can update Trip Planner items while active
-          (existing().status == 'active' &&
             'enableTripPlanner' in existing() &&
             existing().enableTripPlanner == true &&
             'tripPlanner' in existing() &&
             existing().tripPlanner != null &&
+            incoming().tripPlanner != null &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'tripPlanner', 'updatedAt'
             ]))
         );
 
-      allow delete: if isVerifiedUser() && isValidId(roomCode) && existing().ownerId == request.auth.uid;
+      allow delete: if isAuthenticatedUser() && isValidId(roomCode) && existing().ownerId == request.auth.uid;
 
       // --- Subcollection: /rooms/{roomCode}/members/{memberUid} ---
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(roomCode) && isValidId(memberUid) && roomExists(roomCode);
         allow list: if isSignedIn() && resource.data.roomCode == roomCode && roomExists(roomCode);
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(memberUid) &&
           memberUid == request.auth.uid &&
           isValidRoomMember(incoming(), roomCode, memberUid) &&
           incoming().joinedAt == request.time &&
           incoming().updatedAt == request.time &&
-          roomExists(roomCode);
+          roomExists(roomCode) &&
+          (roomIsOpenForVoting(roomCode) || isRoomOwner(roomCode));
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(memberUid) &&
           memberUid == request.auth.uid &&
@@ -435,11 +523,20 @@ service cloud.firestore {
           incoming().joinedAt == existing().joinedAt &&
           incoming().updatedAt == request.time &&
           roomExists(roomCode) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'photoURL', 'isOnline', 'swipedCount', 'updatedAt'
-          ]);
+          (
+            // Presence/profile updates allowed whenever the room exists
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'isOnline', 'updatedAt'
+            ]) ||
+            // Schedule, budget, and swipe count updates only while room is open
+            (roomIsOpenForVoting(roomCode) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'photoURL', 'isOnline', 'swipedCount',
+                'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd', 'updatedAt'
+              ]))
+          );
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(memberUid) &&
           memberUid == request.auth.uid &&
@@ -451,16 +548,18 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(roomCode) && isValidId(voteId) && roomExists(roomCode);
         allow list: if isSignedIn() && resource.data.roomCode == roomCode && roomExists(roomCode);
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(voteId) &&
+          isRoomMember(roomCode) &&
           isValidRoomVote(incoming(), roomCode, voteId) &&
           incoming().updatedAt == request.time &&
           roomIsOpenForVoting(roomCode);
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(voteId) &&
+          isRoomMember(roomCode) &&
           existing().uid == request.auth.uid &&
           isValidRoomVote(incoming(), roomCode, voteId) &&
           incoming().uid == existing().uid &&
@@ -472,9 +571,10 @@ service cloud.firestore {
             'vote', 'displayName', 'photoURL', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(voteId) &&
+          isRoomMember(roomCode) &&
           existing().uid == request.auth.uid &&
           roomIsOpenForVoting(roomCode);
       }

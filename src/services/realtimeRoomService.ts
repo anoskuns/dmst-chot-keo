@@ -46,22 +46,56 @@ function timestampToMs(val: unknown): number {
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_RANDOM_LENGTH = 8;
 
-function createRandom6CharRoomCode(): string {
+function sanitizeSlots(slots: string[] | undefined): string[] {
+  if (!Array.isArray(slots)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of slots) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 32 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 60) break;
+  }
+  return cleaned;
+}
+
+function sanitizeBudget(amount: number | null | undefined): number | null {
+  if (amount === null || amount === undefined) return null;
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+  const rounded = Math.round(amount);
+  if (rounded < 0) return 0;
+  if (rounded > 500_000_000) return 500_000_000;
+  return rounded;
+}
+
+function createRandomRoomCode(): string {
+  const bytes = new Uint8Array(ROOM_CODE_RANDOM_LENGTH);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < ROOM_CODE_RANDOM_LENGTH; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
   let suffix = '';
-  for (let i = 0; i < 4; i++) {
-    suffix += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+  for (let i = 0; i < ROOM_CODE_RANDOM_LENGTH; i++) {
+    suffix += CODE_CHARS[bytes[i] % CODE_CHARS.length];
   }
   return `CK${suffix}`;
 }
 
 /**
- * Generates a unique 6-character room code (e.g. CK839A), verifying against Firestore when online.
+ * Generates a high-entropy 10-character room code (CK + 8 chars ≈ 1.1T combinations),
+ * verifying against Firestore when online.
  */
 export async function generateUniqueRoomCode(localCodes: string[] = []): Promise<string> {
   const taken = new Set(localCodes.map((c) => c.toUpperCase()));
   for (let attempt = 0; attempt < 6; attempt++) {
-    const candidate = createRandom6CharRoomCode();
+    const candidate = createRandomRoomCode();
     if (taken.has(candidate)) continue;
     if (!db) return candidate;
     try {
@@ -71,11 +105,12 @@ export async function generateUniqueRoomCode(localCodes: string[] = []): Promise
       return candidate;
     }
   }
-  return createRandom6CharRoomCode();
+  return createRandomRoomCode();
 }
 
 /**
- * Enrolls or updates the signed-in user's presence document under rooms/{roomCode}/members/{uid}.
+ * Enrolls or updates the signed-in user's own document under rooms/{roomCode}/members/{uid}.
+ * Strict self-ownership: Firestore rules enforce memberUid == request.auth.uid.
  */
 export async function upsertRealtimeRoomMember(params: {
   roomCode: string;
@@ -84,6 +119,9 @@ export async function upsertRealtimeRoomMember(params: {
   photoURL: string;
   isOnline: boolean;
   swipedCount: number;
+  availableSlots?: string[];
+  hasSubmittedTime?: boolean;
+  privateBudgetVnd?: number | null;
 }): Promise<void> {
   if (!db) return;
   const code = sanitizeDocId(params.roomCode.toUpperCase());
@@ -94,17 +132,35 @@ export async function upsertRealtimeRoomMember(params: {
   const safeName = clampString(params.displayName, 80, 'Thành viên');
   const safePhoto = clampString(params.photoURL, 600, '');
   const safeSwiped = Math.max(0, Math.min(100, Math.floor(params.swipedCount)));
+  const hasSlotPatch = params.availableSlots !== undefined;
+  const hasBudgetPatch = params.privateBudgetVnd !== undefined;
+  const safeSlots = hasSlotPatch ? sanitizeSlots(params.availableSlots) : undefined;
+  const safeHasTime =
+    params.hasSubmittedTime !== undefined
+      ? Boolean(params.hasSubmittedTime)
+      : safeSlots
+        ? safeSlots.length > 0
+        : undefined;
+  const safeBudget = hasBudgetPatch ? sanitizeBudget(params.privateBudgetVnd) : undefined;
 
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await updateDoc(ref, {
+      const patch: Record<string, unknown> = {
         displayName: safeName,
         photoURL: safePhoto,
         isOnline: Boolean(params.isOnline),
         swipedCount: safeSwiped,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (safeSlots !== undefined) {
+        patch.availableSlots = safeSlots;
+        patch.hasSubmittedTime = Boolean(safeHasTime);
+      }
+      if (safeBudget !== undefined) {
+        patch.privateBudgetVnd = safeBudget;
+      }
+      await updateDoc(ref, patch);
     } else {
       await setDoc(ref, {
         uid,
@@ -113,6 +169,9 @@ export async function upsertRealtimeRoomMember(params: {
         photoURL: safePhoto,
         isOnline: Boolean(params.isOnline),
         swipedCount: safeSwiped,
+        availableSlots: safeSlots ?? [],
+        hasSubmittedTime: Boolean(safeHasTime ?? false),
+        privateBudgetVnd: safeBudget ?? null,
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -120,6 +179,26 @@ export async function upsertRealtimeRoomMember(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+/**
+ * Syncs only the signed-in participant's own schedule/budget inputs under
+ * rooms/{roomCode}/members/{uid}, never touching the parent room document.
+ */
+export async function syncRealtimeMemberInputs(params: {
+  roomCode: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  swipedCount: number;
+  availableSlots?: string[];
+  hasSubmittedTime?: boolean;
+  privateBudgetVnd?: number | null;
+}): Promise<void> {
+  await upsertRealtimeRoomMember({
+    ...params,
+    isOnline: true,
+  });
 }
 
 export async function setRealtimeMemberOnlineStatus(
@@ -260,6 +339,22 @@ export function subscribeRealtimeRoomMembers(
     (snap) => {
       const list: RealtimeRoomMember[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
+        const availableSlots = Array.isArray(d.availableSlots)
+          ? sanitizeSlots(d.availableSlots as string[])
+          : undefined;
+        const hasSubmittedTime =
+          typeof d.hasSubmittedTime === 'boolean'
+            ? d.hasSubmittedTime
+            : availableSlots !== undefined
+              ? availableSlots.length > 0
+              : undefined;
+        const privateBudgetVnd =
+          d.privateBudgetVnd === null
+            ? null
+            : typeof d.privateBudgetVnd === 'number' && Number.isFinite(d.privateBudgetVnd)
+              ? sanitizeBudget(d.privateBudgetVnd)
+              : undefined;
+
         return {
           uid: String(d.uid || docSnap.id),
           roomCode: String(d.roomCode || code),
@@ -267,6 +362,9 @@ export function subscribeRealtimeRoomMembers(
           photoURL: String(d.photoURL || ''),
           isOnline: Boolean(d.isOnline),
           swipedCount: typeof d.swipedCount === 'number' ? d.swipedCount : 0,
+          ...(availableSlots !== undefined ? { availableSlots } : {}),
+          ...(hasSubmittedTime !== undefined ? { hasSubmittedTime } : {}),
+          ...(privateBudgetVnd !== undefined ? { privateBudgetVnd } : {}),
           joinedAtMs: timestampToMs(d.joinedAt),
           updatedAtMs: timestampToMs(d.updatedAt),
         };

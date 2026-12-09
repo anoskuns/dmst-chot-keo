@@ -534,7 +534,10 @@ export async function saveSharedRoomToFirestore(
   currentUid: string,
   syncScope: 'all' | 'planner' = 'all'
 ): Promise<void> {
-  if (room.isDemo || !db) return;
+  if (room.isDemo) return;
+  if (!db) {
+    throw new Error('Firebase Firestore chưa sẵn sàng để đồng bộ phòng.');
+  }
   const firestore = db;
   const code = sanitizeDocId(room.code);
   const path = `rooms/${code}`;
@@ -543,6 +546,7 @@ export async function saveSharedRoomToFirestore(
   const safeConfirmedPlan = room.confirmedPlan
     ? (JSON.parse(JSON.stringify(room.confirmedPlan)) as RoomData['confirmedPlan'])
     : null;
+  const safeMembers = JSON.parse(JSON.stringify(room.members.slice(0, 25))) as RoomData['members'];
 
   try {
     const snap = await getDoc(ref);
@@ -557,7 +561,7 @@ export async function saveSharedRoomToFirestore(
           });
         } else {
           await updateDoc(ref, {
-            members: room.members.slice(0, 25),
+            members: safeMembers,
             isLocked: Boolean(room.isLocked),
             confirmedPlan: safeConfirmedPlan,
             status: room.status === 'expired' ? 'expired' : 'active',
@@ -577,30 +581,33 @@ export async function saveSharedRoomToFirestore(
           tripPlanner: safeTripPlanner,
           updatedAt: serverTimestamp(),
         });
-      } else if (
-        !existingData.isLocked &&
-        existingData.status === 'active' &&
-        existingData.roomPhase !== 'completed'
-      ) {
-        await updateDoc(ref, {
-          members: room.members.slice(0, 25),
-          updatedAt: serverTimestamp(),
-        });
       }
+      // Note (P0-01): Non-owner participants never overwrite `/rooms/{code}.members`.
+      // Their schedule, budget, presence, and votes live strictly in
+      // `/rooms/{code}/members/{uid}` and `/rooms/{code}/votes/{placeId}_{uid}`.
     } else {
-      const safePlaces = room.places.slice(0, 20);
+      const safePlaces = JSON.parse(
+        JSON.stringify(room.places.slice(0, 60))
+      ) as RoomData['places'];
       const safePlaceIds = (
         room.placeIds && room.placeIds.length > 0
           ? room.placeIds
           : safePlaces.map((p) => p.supabasePlaceId || p.id)
-      ).slice(0, 20);
-      const safeHostId = room.hostId || room.ownerId || currentUid;
+      ).slice(0, 60);
+      // Enforce creator identity on room creation
+      const safeHostId = currentUid;
       const safeFilters = room.filters
         ? (JSON.parse(JSON.stringify(room.filters)) as RoomData['filters'])
         : {
             area: clampString(room.area, 120, 'TP.HCM'),
-            categories: (room.activities || [room.activity]).slice(0, 6),
+            categories: (room.activities || [room.activity]).slice(0, 15),
           };
+      const safeDays = JSON.parse(JSON.stringify(room.days.slice(0, 14))) as RoomData['days'];
+      const safeFeatures = {
+        time: Boolean(room.features?.time),
+        budget: Boolean(room.features?.budget),
+        places: Boolean(room.features?.places),
+      };
 
       await setDoc(ref, {
         code,
@@ -612,14 +619,14 @@ export async function saveSharedRoomToFirestore(
         filters: safeFilters,
         placeIds: safePlaceIds,
         roomPhase: room.roomPhase || 'waiting',
-        activity: clampString(room.activity, 40, 'Ăn uống'),
-        activities: (room.activities || [room.activity]).slice(0, 6),
+        activity: clampString(room.activity, 80, 'Ăn uống'),
+        activities: (room.activities || [room.activity]).slice(0, 15),
         enableTimeStep: Boolean(room.enableTimeStep),
         enableTripPlanner: Boolean(room.enableTripPlanner),
-        features: room.features,
-        days: room.days.slice(0, 14),
+        features: safeFeatures,
+        days: safeDays,
         places: safePlaces,
-        members: room.members.slice(0, 25),
+        members: safeMembers.slice(0, 1),
         isLocked: Boolean(room.isLocked),
         isDemo: false,
         status: room.status === 'expired' ? 'expired' : 'active',

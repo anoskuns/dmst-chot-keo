@@ -1,5 +1,6 @@
 import { formatSupabaseError, requireSupabaseClient, slugifyVietnamese } from '../lib/supabase';
 import { AdminProfile, AdminRole, AreaRow, CategoryRow, TagRow } from '../types/admin';
+import { invalidatePublicCatalogCache } from './publicCatalogService';
 
 /* ==================== AREAS CRUD ==================== */
 
@@ -40,6 +41,7 @@ export async function createArea(input: {
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể tạo khu vực mới.'));
+  invalidatePublicCatalogCache();
   return data as AreaRow;
 }
 
@@ -63,6 +65,7 @@ export async function updateArea(
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể cập nhật khu vực.'));
+  invalidatePublicCatalogCache();
   return data as AreaRow;
 }
 
@@ -70,6 +73,7 @@ export async function deleteArea(id: string): Promise<void> {
   const supabase = requireSupabaseClient();
   const { error } = await supabase.from('areas').delete().eq('id', id);
   if (error) throw new Error(formatSupabaseError(error, 'Không thể xóa khu vực.'));
+  invalidatePublicCatalogCache();
 }
 
 /* ==================== CATEGORIES CRUD ==================== */
@@ -111,6 +115,7 @@ export async function createCategory(input: {
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể tạo danh mục mới.'));
+  invalidatePublicCatalogCache();
   return data as CategoryRow;
 }
 
@@ -136,6 +141,7 @@ export async function updateCategory(
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể cập nhật danh mục.'));
+  invalidatePublicCatalogCache();
   return data as CategoryRow;
 }
 
@@ -143,6 +149,7 @@ export async function deleteCategory(id: string): Promise<void> {
   const supabase = requireSupabaseClient();
   const { error } = await supabase.from('categories').delete().eq('id', id);
   if (error) throw new Error(formatSupabaseError(error, 'Không thể xóa danh mục.'));
+  invalidatePublicCatalogCache();
 }
 
 /* ==================== TAGS CRUD ==================== */
@@ -171,6 +178,7 @@ export async function createTag(input: { name: string; slug?: string }): Promise
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể tạo tag mới.'));
+  invalidatePublicCatalogCache();
   return data as TagRow;
 }
 
@@ -191,6 +199,7 @@ export async function updateTag(
     .single();
 
   if (error) throw new Error(formatSupabaseError(error, 'Không thể cập nhật tag.'));
+  invalidatePublicCatalogCache();
   return data as TagRow;
 }
 
@@ -198,6 +207,7 @@ export async function deleteTag(id: string): Promise<void> {
   const supabase = requireSupabaseClient();
   const { error } = await supabase.from('tags').delete().eq('id', id);
   if (error) throw new Error(formatSupabaseError(error, 'Không thể xóa tag.'));
+  invalidatePublicCatalogCache();
 }
 
 /* ==================== ADMIN PROFILES (Super Admin Only) ==================== */

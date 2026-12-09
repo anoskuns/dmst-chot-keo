@@ -20,7 +20,7 @@ import {
   PublicCatalogData,
   selectCatalogPlacesForRoom,
 } from '../services/publicCatalogService';
-import { ActivityType, RoomData, RoomFeatures, RoomFilters } from '../types/room';
+import { ActivityType, DEFAULT_ACTIVITIES, RoomData, RoomFeatures, RoomPriceTier } from '../types/room';
 import {
   buildInviteLink,
   buildRoomDays,
@@ -29,13 +29,16 @@ import {
   shareInviteLink,
 } from '../utils/calculations';
 
-type PriceTierOption = NonNullable<RoomFilters['priceTier']>;
+type PriceTierOption = RoomPriceTier;
 
 const PRICE_TIERS: Array<{ value: PriceTierOption; label: string }> = [
-  { value: 'all', label: 'Tất cả mức giá' },
-  { value: 'budget', label: 'Dưới 100k' },
-  { value: 'mid', label: '100k – 250k' },
-  { value: 'premium', label: 'Trên 250k' },
+  { value: 'all', label: 'Tất cả' },
+  { value: 'under_50k', label: 'Dưới 50k' },
+  { value: '50k_150k', label: '50k – 150k' },
+  { value: '150k_300k', label: '150k – 300k' },
+  { value: '300k_500k', label: '300k – 500k' },
+  { value: 'over_500k', label: 'Trên 500k' },
+  { value: 'custom', label: 'Tự nhập tối đa' },
 ];
 
 interface CreateRoomViewProps {
@@ -43,7 +46,9 @@ interface CreateRoomViewProps {
     title: string;
     area: string;
     activities: ActivityType[];
+    tags?: string[];
     priceTier: PriceTierOption;
+    maxPriceVnd?: number | null;
     startDateIso: string;
     numDays: number;
     features: RoomFeatures;
@@ -56,7 +61,7 @@ interface CreateRoomViewProps {
 
 type FeatureCardKey = keyof RoomFeatures | 'tripPlanner';
 
-const ACTIVITIES: ActivityType[] = ['Ăn uống', 'Cà phê', 'Vui chơi', 'Dã ngoại/khác'];
+const ACTIVITIES: ActivityType[] = DEFAULT_ACTIVITIES;
 
 const FEATURE_CARDS: Array<{
   key: FeatureCardKey;
@@ -78,7 +83,9 @@ export function CreateRoomView({
   const [title, setTitle] = useState('');
   const [area, setArea] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống']);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [priceTier, setPriceTier] = useState<PriceTierOption>('all');
+  const [customMaxPriceK, setCustomMaxPriceK] = useState('200');
   const [activityNotice, setActivityNotice] = useState('');
   const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES });
   const [featureNotice, setFeatureNotice] = useState('');
@@ -91,6 +98,7 @@ export function CreateRoomView({
   );
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [createdRoom, setCreatedRoom] = useState<RoomData | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{
@@ -103,7 +111,7 @@ export function CreateRoomView({
 
   useEffect(() => {
     let active = true;
-    void fetchPublicCatalog().then((data) => {
+    void fetchPublicCatalog(true).then((data) => {
       if (active && data) setCatalog(data);
     });
     return () => {
@@ -116,13 +124,38 @@ export function CreateRoomView({
     [catalog]
   );
 
+  const activityOptions = useMemo(
+    () =>
+      catalog && catalog.categories.length > 0
+        ? catalog.categories.map((c) => c.name)
+        : ACTIVITIES,
+    [catalog]
+  );
+
+  const tagOptions = useMemo(() => catalog?.tags ?? [], [catalog]);
+
+  const parsedCustomMaxPriceVnd = useMemo(() => {
+    if (priceTier !== 'custom') return null;
+    const num = Number(customMaxPriceK.trim().replace(/,/g, '.'));
+    if (!Number.isFinite(num) || num <= 0) return null;
+    return Math.round(num * 1000);
+  }, [priceTier, customMaxPriceK]);
+
   const previewDays = useMemo(() => buildRoomDays(startDateIso, numDays), [startDateIso, numDays]);
   const matchedPlaceCount = useMemo(() => {
     const liveCount = catalog
-      ? selectCatalogPlacesForRoom(catalog.places, area, activities, 12, priceTier).length
+      ? selectCatalogPlacesForRoom(
+          catalog.places,
+          area,
+          activities,
+          60,
+          priceTier,
+          selectedTags,
+          parsedCustomMaxPriceVnd
+        ).length
       : 0;
-    return Math.max(liveCount, getMatchedPlaceCount(activities));
-  }, [catalog, area, activities, priceTier]);
+    return liveCount > 0 ? liveCount : getMatchedPlaceCount(activities);
+  }, [catalog, area, activities, priceTier, selectedTags, parsedCustomMaxPriceVnd]);
 
   const activeFeatureCount =
     Number(features.time) +
@@ -148,6 +181,12 @@ export function CreateRoomView({
       }
       return [...prev, item];
     });
+  };
+
+  const handleToggleTag = (tagName: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
+    );
   };
 
   const handleToggleFeatureCard = (key: FeatureCardKey) => {
@@ -193,6 +232,7 @@ export function CreateRoomView({
     }
 
     setErrors({});
+    setSubmitError('');
     setIsCreating(true);
 
     try {
@@ -200,7 +240,9 @@ export function CreateRoomView({
         title: title.trim(),
         area: area.trim(),
         activities,
+        tags: selectedTags,
         priceTier,
+        maxPriceVnd: parsedCustomMaxPriceVnd,
         startDateIso,
         numDays,
         features,
@@ -208,8 +250,12 @@ export function CreateRoomView({
         hostNickname: hostNickname.trim(),
       });
       setCreatedRoom(room);
-    } catch {
-      setErrors({ title: 'Không thể tạo phòng lúc này. Vui lòng thử lại.' });
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể lưu phòng lên Firebase lúc này. Vui lòng kiểm tra kết nối và thử lại.'
+      );
     } finally {
       setIsCreating(false);
     }
@@ -439,7 +485,7 @@ export function CreateRoomView({
           </div>
         </div>
 
-        {/* Multi-select Activities */}
+        {/* Multi-select Activities (Synced from Admin CMS) */}
         <div className="space-y-2">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900">
@@ -447,13 +493,13 @@ export function CreateRoomView({
             </span>
             {features.places && (
               <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {matchedPlaceCount} địa điểm ngẫu nhiên
+                {matchedPlaceCount} địa điểm phù hợp
               </span>
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {ACTIVITIES.map((item) => {
+          <div className="flex flex-wrap gap-2">
+            {activityOptions.map((item) => {
               const active = activities.includes(item);
               return (
                 <button
@@ -461,7 +507,7 @@ export function CreateRoomView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleToggleActivity(item)}
-                  className={`min-h-[44px] px-3 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                     active
                       ? 'bg-orange-600 text-white border-orange-600'
                       : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -480,13 +526,42 @@ export function CreateRoomView({
           )}
         </div>
 
-        {/* Optional Price Range Filter for Realtime Place Deck */}
-        {features.places && (
+        {/* Dynamic Tags from Admin CMS */}
+        {features.places && tagOptions.length > 0 && (
           <div className="space-y-2">
+            <span className="block text-sm font-semibold text-slate-900">
+              Tags nổi bật <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {tagOptions.map((tag) => {
+                const active = selectedTags.includes(tag.name);
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleToggleTag(tag.name)}
+                    className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                    }`}
+                  >
+                    #{tag.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Expanded Price Range Filter + Custom Max (in "k") */}
+        {features.places && (
+          <div className="space-y-2.5">
             <span className="block text-sm font-semibold text-slate-900">
               Mức giá dự kiến <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="flex flex-wrap gap-2">
               {PRICE_TIERS.map((tier) => {
                 const active = priceTier === tier.value;
                 return (
@@ -495,7 +570,7 @@ export function CreateRoomView({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setPriceTier(tier.value)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all whitespace-nowrap ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all whitespace-nowrap ${
                       active
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -506,6 +581,37 @@ export function CreateRoomView({
                 );
               })}
             </div>
+
+            {priceTier === 'custom' && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <label
+                  htmlFor="room-custom-max-price"
+                  className="text-xs font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Tối đa mỗi người:
+                </label>
+                <div className="relative w-full sm:w-44">
+                  <input
+                    id="room-custom-max-price"
+                    type="number"
+                    min={10}
+                    step={10}
+                    value={customMaxPriceK}
+                    onChange={(e) => setCustomMaxPriceK(e.target.value)}
+                    placeholder="200"
+                    className="w-full h-10 pl-3 pr-14 rounded-lg border border-slate-300 bg-white font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400 pointer-events-none">
+                    .000 ₫
+                  </span>
+                </div>
+                {parsedCustomMaxPriceVnd && (
+                  <span className="text-xs font-mono text-slate-600 tabular-nums">
+                    ≤ {parsedCustomMaxPriceVnd.toLocaleString('vi-VN')} ₫/người
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -658,6 +764,15 @@ export function CreateRoomView({
           )}
         </div>
 
+        {submitError && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm font-medium text-rose-800 leading-relaxed"
+          >
+            {submitError}
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
           <button
             type="submit"
@@ -667,11 +782,11 @@ export function CreateRoomView({
             {isCreating ? (
               <>
                 <Loader2 className="w-5 h-5 animate-spin" />
-                <span>Đang tạo...</span>
+                <span>Đang đồng bộ lên Firebase...</span>
               </>
             ) : (
               <>
-                <span>Tạo phòng</span>
+                <span>{submitError ? 'Thử tạo phòng lại' : 'Tạo phòng'}</span>
                 <ArrowRight className="w-5 h-5" />
               </>
             )}

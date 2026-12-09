@@ -1399,8 +1399,8 @@ export function ResultsDashboardStep({
 
                 {/* Share Summary */}
                 <div className="lg:col-span-6 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-600">Tóm tắt chia sẻ</h4>
-                  <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 rounded-xl p-3.5 leading-relaxed select-all break-words">
+                  <h4 className="text-xs font-bold text-slate-600">Xem trước tin nhắn chia sẻ</h4>
+                  <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 leading-relaxed select-all break-words whitespace-pre-line">
                     {shareText}
                   </p>
                   <div className="flex flex-wrap gap-2">

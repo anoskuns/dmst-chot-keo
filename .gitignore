@@ -11,3 +11,7 @@ coverage/
 !.env.example
 *.pem
 serviceAccountKey.json
+
+# Graphify local knowledge graph (do not push to GitHub)
+graphify-out/
+security_spec.md

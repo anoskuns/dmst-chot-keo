@@ -70,17 +70,17 @@ export function formatAuthError(error: unknown): string {
 
   switch (code) {
     case 'auth/invalid-email':
-      return 'Địa chỉ email không hợp lệ.';
+      return 'Định dạng email không hợp lệ.';
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'Email hoặc mật khẩu chưa chính xác.';
+      return 'Email hoặc mật khẩu không chính xác.';
     case 'auth/email-already-in-use':
       return 'Email này đã được đăng ký. Hãy chuyển sang đăng nhập.';
     case 'auth/weak-password':
       return 'Mật khẩu quá yếu. Vui lòng nhập ít nhất 6 ký tự.';
     case 'auth/too-many-requests':
-      return 'Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ít phút.';
+      return 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau ít phút.';
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
@@ -88,13 +88,20 @@ export function formatAuthError(error: unknown): string {
     case 'auth/unauthorized-domain':
       return 'Tên miền hiện tại chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).';
     case 'auth/operation-not-allowed':
-      return 'Đăng nhập Google chưa được bật trong Firebase Console (Authentication → Sign-in method).';
+      return 'Phương thức đăng nhập Email/Password hoặc Google chưa được bật trên hệ thống.';
     case 'auth/requires-recent-login':
       return 'Vui lòng đăng xuất và đăng nhập lại trước khi thực hiện thao tác này.';
     case 'auth/network-request-failed':
       return 'Mất kết nối mạng. Vui lòng kiểm tra Internet và thử lại.';
-    default:
-      return error instanceof Error ? error.message : 'Có lỗi xảy ra khi xác thực. Vui lòng thử lại.';
+    default: {
+      const baseMessage =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Có lỗi xảy ra khi xác thực. Vui lòng thử lại.';
+      return code && !baseMessage.includes(code)
+        ? `Không thể xác thực (${code}). Vui lòng thử lại.`
+        : baseMessage;
+    }
   }
 }
 
@@ -121,7 +128,8 @@ interface AuthContextValue {
   syncRoomWithAccount: (
     room: RoomData,
     role?: TripRole,
-    syncScope?: 'all' | 'planner'
+    syncScope?: 'all' | 'planner',
+    options?: { throwOnError?: boolean }
   ) => Promise<void>;
   changeTripStatus: (tripId: string, status: TripStatus) => Promise<void>;
   removeTrip: (tripId: string) => Promise<void>;
@@ -314,24 +322,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const syncRoomWithAccount = useCallback(
-    async (room: RoomData, explicitRole?: TripRole, syncScope: 'all' | 'planner' = 'all') => {
-      if (!auth || !isFirebaseReady) return;
+    async (
+      room: RoomData,
+      explicitRole?: TripRole,
+      syncScope: 'all' | 'planner' = 'all',
+      options?: { throwOnError?: boolean }
+    ) => {
+      if (room.isDemo) return;
+      if (!auth || !isFirebaseReady) {
+        if (options?.throwOnError) {
+          throw new Error(
+            'Firebase chưa được cấu hình hoặc chưa sẵn sàng. Không thể tạo phòng chia sẻ realtime.'
+          );
+        }
+        return;
+      }
       const currentUser = auth.currentUser;
-      if (!currentUser || room.isDemo) return;
+      if (!currentUser) {
+        if (options?.throwOnError) {
+          throw new Error('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại và thử lại.');
+        }
+        return;
+      }
       try {
-        await ensureUserProfile(currentUser);
+        await saveSharedRoomToFirestore(room, currentUser.uid, syncScope);
+
         const existingTrip = trips.find((t) => t.roomCode === sanitizeDocId(room.code));
         const inferredRole: TripRole =
           explicitRole ||
           existingTrip?.role ||
           (room.ownerId === currentUser.uid ? 'creator' : 'participant');
 
-        await Promise.all([
-          saveSharedRoomToFirestore(room, currentUser.uid, syncScope),
-          upsertUserTripFromRoom(currentUser.uid, room, inferredRole),
-        ]);
+        // Keep user profile & trip history sync non-blocking so a minor profile hiccup
+        // never blocks sharing a room that is already persisted in /rooms/{code}
+        void ensureUserProfile(currentUser)
+          .then(() => upsertUserTripFromRoom(currentUser.uid, room, inferredRole))
+          .catch((tripErr) => {
+            console.warn('Could not sync user trip history:', tripErr);
+          });
       } catch (err) {
         console.error('Could not sync room to Firestore:', err);
+        if (options?.throwOnError) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+            throw new Error(
+              'Không có quyền ghi phòng lên Firebase Firestore (PERMISSION_DENIED). Hãy kiểm tra đã deploy firestore.rules mới nhất chưa.'
+            );
+          }
+          if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+            throw new Error(
+              'Không thể kết nối tới Firebase Firestore. Hãy kiểm tra kết nối mạng hoặc cấu hình Firestore Database.'
+            );
+          }
+          throw new Error(
+            msg || 'Không thể lưu phòng lên Firebase để chia sẻ realtime. Vui lòng thử lại.'
+          );
+        }
       }
     },
     [trips]

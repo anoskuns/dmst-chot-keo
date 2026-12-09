@@ -24,7 +24,7 @@ import {
   getMemberCompletionCount,
   getStepLabel,
 } from '../utils/calculations';
-import { RealtimeGroupBar } from './RealtimeGroupBar';
+import { RealtimeGroupBar, RealtimeSyncStatus } from './RealtimeGroupBar';
 import { PlaceSwipeStep } from './steps/PlaceSwipeStep';
 import { PrivateBudgetStep } from './steps/PrivateBudgetStep';
 import { ResultsDashboardStep } from './steps/ResultsDashboardStep';
@@ -38,6 +38,8 @@ interface RoomWorkspaceProps {
   activePlannerTab: PlannerTabId;
   realtimeMembers?: RealtimeRoomMember[];
   realtimeVotes?: RealtimeRoomVote[];
+  realtimeSyncStatus?: RealtimeSyncStatus;
+  realtimeSyncError?: string | null;
   onStartSwiping?: () => void;
   onChangeStep: (step: RoomStepId) => void;
   onChangePlannerTab: (tab: PlannerTabId) => void;
@@ -63,6 +65,8 @@ export function RoomWorkspace({
   activePlannerTab,
   realtimeMembers = [],
   realtimeVotes = [],
+  realtimeSyncStatus = 'connecting',
+  realtimeSyncError = null,
   onStartSwiping,
   onChangeStep,
   onChangePlannerTab,
@@ -153,6 +157,8 @@ export function RoomWorkspace({
           currentMember={currentMember}
           realtimeMembers={realtimeMembers}
           realtimeVotes={realtimeVotes}
+          syncStatus={realtimeSyncStatus}
+          syncError={realtimeSyncError}
           onStartSwiping={onStartSwiping}
         />
       )}
@@ -188,7 +194,11 @@ export function RoomWorkspace({
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80'
                   }`}
                 >
-                  <span className="font-mono text-[11px] opacity-80 hidden sm:inline">
+                  <span
+                    className={`font-mono text-[11px] hidden sm:inline ${
+                      isCurrent ? 'text-white' : 'text-slate-600'
+                    }`}
+                  >
                     {index + 1}.
                   </span>
                   {step.done && !isCurrent ? (

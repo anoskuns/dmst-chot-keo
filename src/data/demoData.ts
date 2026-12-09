@@ -53,7 +53,7 @@ function buildFallbackVideoReview(
   };
   const avgK = Math.round((priceMin + priceMax) / 2000);
   return {
-    creatorHandle: handles[category],
+    creatorHandle: handles[category] ?? '@chotkeo.review',
     durationSec: 18,
     viewsLabel: '48,2K lượt xem',
     hookTitle: `Ghé thử ${name} có đáng tiền không?`,
@@ -920,7 +920,9 @@ export function buildPlacesForCustomRoom(
 
   for (const act of activeList) {
     const localFirst = shuffleArray(areaSpecials.filter((item) => item.category === act));
-    const generalBucket = shuffleArray(PLACE_CATALOG_BY_ACTIVITY[act]);
+    const generalBucket = shuffleArray(
+      PLACE_CATALOG_BY_ACTIVITY[act] ?? PLACE_CATALOG_BY_ACTIVITY['Ăn uống'] ?? []
+    );
     const combined = [...localFirst, ...generalBucket].slice(0, perCategory);
     picked.push(...combined);
   }

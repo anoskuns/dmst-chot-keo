@@ -147,19 +147,10 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code: string | null;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+  isSignedIn: boolean;
 }
 
 export function handleFirestoreError(
@@ -168,25 +159,28 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   const currentUser = firebaseAuth?.currentUser;
+  const errorCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : null;
+  const rawMessage = error instanceof Error ? error.message : String(error);
+
+  // P2-04: Never serialize or log PII (email, uid, providerData) to console or thrown errors
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: currentUser?.uid ?? null,
-      email: currentUser?.email ?? null,
-      emailVerified: currentUser?.emailVerified ?? null,
-      isAnonymous: currentUser?.isAnonymous ?? null,
-      tenantId: currentUser?.tenantId ?? null,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+    error: rawMessage,
+    code: errorCode || null,
     operationType,
     path,
+    isSignedIn: Boolean(currentUser),
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+
+  if (import.meta.env.DEV) {
+    console.error('Firestore Error:', errInfo);
+  } else {
+    console.error(`Firestore Error [${operationType}]${errorCode ? ` (${errorCode})` : ''}`);
+  }
+
+  throw new Error(rawMessage || `Firestore ${operationType} failed`);
 }
 
 let connectionTested = false;

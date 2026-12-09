@@ -3,9 +3,9 @@
 ## 1. Data Invariants
 1. **Unauthenticated Default Deny**: No unauthenticated client (`request.auth == null`) may read or write any Firestore document.
 2. **Strict PII Isolation**: `/users/{userId}` and its subcollections (`trips`, `roomHistory`, `favorites`) are strictly owner-only (`request.auth.uid == userId`). Blanket `list` on `/users` is forbidden.
-3. **Host Authority on Room Lifecycle**: Only the room host (`ownerId`/`hostId == request.auth.uid`) may update room lifecycle fields (`roomPhase`, `status`, `isLocked`, `confirmedPlan`).
-4. **Member Self-Ownership**: Inside `/rooms/{roomCode}/members/{memberUid}`, only `request.auth.uid == memberUid` may create, update, or delete their presence/progress document, and only while parent `/rooms/{roomCode}` exists.
-5. **Vote Key & Ownership Integrity**: Inside `/rooms/{roomCode}/votes/{voteId}`, `voteId` MUST equal `placeId + '_' + request.auth.uid`, `uid` MUST equal `request.auth.uid`, `vote` MUST be `'like'` or `'skip'`, and parent room MUST be active and unlocked.
+3. **Host Authority on Room Lifecycle**: Only the room host (`ownerId`/`hostId == request.auth.uid`) may update room lifecycle fields (`roomPhase`, `status`, `isLocked`, `confirmedPlan`, `members`). Non-owner participants may NEVER overwrite `/rooms/{roomCode}.members`. Trip Planner collaborative edits require verified membership (`exists(/rooms/{roomCode}/members/{request.auth.uid})`).
+4. **Member Self-Ownership**: Inside `/rooms/{roomCode}/members/{memberUid}`, only `request.auth.uid == memberUid` may create, update, or delete their own participation document (`displayName`, `photoURL`, `isOnline`, `swipedCount`, `availableSlots`, `hasSubmittedTime`, `privateBudgetVnd`), and participation inputs may only be mutated while parent `/rooms/{roomCode}` is active, unlocked, and not completed.
+5. **Vote Key & Ownership Integrity**: Inside `/rooms/{roomCode}/votes/{voteId}`, the caller MUST be an enrolled room member (`isRoomMember`), `voteId` MUST equal `placeId + '_' + request.auth.uid`, `uid` MUST equal `request.auth.uid`, `vote` MUST be `'like'` or `'skip'`, and parent room MUST be active, unlocked, and not completed.
 6. **Temporal & Volumetric Bounds**: All `createdAt`/`joinedAt`/`updatedAt` timestamps must equal `request.time`; all string fields and arrays enforce strict `.size()` bounds; all document IDs match `^[a-zA-Z0-9_\-]+$`.
 
 ## 2. Dirty Dozen Adversarial Payloads (Must All Return PERMISSION_DENIED)

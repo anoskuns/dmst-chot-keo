@@ -4,9 +4,13 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  MapPin,
+  Plus,
   Save,
   Star,
   Trash2,
@@ -15,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
-import { formatFileSize, validateImageFile } from '../../lib/mediaValidation';
+import { formatFileSize, parseTikTokUrl, validateImageFile } from '../../lib/mediaValidation';
 import { navigateTo } from '../../lib/navigation';
 import { isSafeHttpUrl, slugifyVietnamese } from '../../lib/supabase';
 import {
@@ -27,6 +31,7 @@ import {
   uploadPlaceImages,
 } from '../../services/adminPlacesService';
 import { fetchAreas, fetchCategories, fetchTags } from '../../services/adminTaxonomyService';
+import { saveAdminVideo } from '../../services/adminVideosService';
 import {
   AreaRow,
   CategoryRow,
@@ -69,6 +74,39 @@ interface PlaceFormState {
   tag_ids: string[];
 }
 
+const PRICE_PRESETS_K: Array<{ label: string; minK: number; maxK: number }> = [
+  { label: 'Miễn phí', minK: 0, maxK: 0 },
+  { label: '30k – 80k', minK: 30, maxK: 80 },
+  { label: '80k – 150k', minK: 80, maxK: 150 },
+  { label: '150k – 300k', minK: 150, maxK: 300 },
+  { label: '300k – 500k', minK: 300, maxK: 500 },
+  { label: '500k – 1tr', minK: 500, maxK: 1000 },
+];
+
+function vndToKString(vnd: number | null | undefined): string {
+  const num = Number(vnd) || 0;
+  if (num <= 0) return '0';
+  const k = num / 1000;
+  return Number.isInteger(k) ? String(k) : String(Math.round(k * 10) / 10);
+}
+
+function kStringToVnd(raw: string): number {
+  const cleaned = raw.trim().replace(/,/g, '.');
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * 1000);
+}
+
+function formatPreviewVndRange(minKStr: string, maxKStr: string): string {
+  const minVnd = kStringToVnd(minKStr);
+  const maxVnd = kStringToVnd(maxKStr);
+  if (minVnd <= 0 && maxVnd <= 0) return 'Miễn phí / Chưa cập nhật giá';
+  if (maxVnd <= minVnd) return `${minVnd.toLocaleString('vi-VN')} ₫ / người`;
+  return `${minVnd.toLocaleString('vi-VN')} ₫ – ${maxVnd.toLocaleString('vi-VN')} ₫ / người`;
+}
+
+const FLASH_FEEDBACK_KEY = 'chotkeo_admin_place_flash_v1';
+
 const INITIAL_FORM: PlaceFormState = {
   name: '',
   slug: '',
@@ -84,10 +122,36 @@ const INITIAL_FORM: PlaceFormState = {
   max_price: '0',
   price_unit: 'đồng/người',
   price_note: '',
-  status: 'draft',
+  status: 'published',
   category_ids: [],
   tag_ids: [],
 };
+
+/**
+ * Extracts latitude and longitude from common Google Maps URLs
+ * (e.g. `/@10.776889,106.700806,17z`, `!3d10.776!4d106.700`, `?q=10.776,106.700`).
+ */
+function extractCoordsFromGoogleMapsUrl(rawUrl: string): { lat: string; lng: string } | null {
+  const url = rawUrl.trim();
+  if (!url) return null;
+
+  const patterns = [
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+    /[?&](?:q|ll|query)=(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+  ];
+
+  for (const regex of patterns) {
+    const match = url.match(regex);
+    if (!match) continue;
+    const lat = Number(match[1]);
+    const lng = Number(match[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      return { lat: lat.toFixed(6), lng: lng.toFixed(6) };
+    }
+  }
+  return null;
+}
 
 export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
   const { canEdit, session } = useAdminAuth();
@@ -100,6 +164,15 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
   const [images, setImages] = useState<PlaceImageRow[]>([]);
   const [videos, setVideos] = useState<PlaceVideoRow[]>([]);
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+
+  // Quick TikTok review link state
+  const [quickTikTokUrl, setQuickTikTokUrl] = useState('');
+  const [quickTikTokTitle, setQuickTikTokTitle] = useState('');
+  const [addingTikTok, setAddingTikTok] = useState(false);
+
+  // UX enhancements
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [autoCoordsHint, setAutoCoordsHint] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -123,6 +196,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
   const loadInitial = useCallback(async () => {
     setLoading(true);
     setLoadError('');
+    setAutoCoordsHint('');
     try {
       const [areasData, categoriesData, tagsData] = await Promise.all([
         fetchAreas(),
@@ -146,8 +220,8 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           latitude: detail.latitude !== null ? String(detail.latitude) : '',
           longitude: detail.longitude !== null ? String(detail.longitude) : '',
           google_maps_url: detail.google_maps_url,
-          min_price: String(detail.min_price ?? 0),
-          max_price: String(detail.max_price ?? 0),
+          min_price: vndToKString(detail.min_price),
+          max_price: vndToKString(detail.max_price),
           price_unit: detail.price_unit || 'đồng/người',
           price_note: detail.price_note,
           status: detail.status,
@@ -156,10 +230,29 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
         });
         setImages(detail.images);
         setVideos(detail.videos);
+        setQuickTikTokUrl('');
+        setQuickTikTokTitle('');
+
+        // Restore flash success message after brand-new place creation redirect
+        try {
+          const rawFlash = window.sessionStorage.getItem(FLASH_FEEDBACK_KEY);
+          if (rawFlash) {
+            window.sessionStorage.removeItem(FLASH_FEEDBACK_KEY);
+            const parsed = JSON.parse(rawFlash) as { type: 'success' | 'error'; message: string };
+            if (parsed?.message) {
+              setFeedback(parsed);
+            }
+          }
+        } catch {
+          // Ignore storage read error
+        }
       } else {
         setForm(INITIAL_FORM);
         setImages([]);
         setVideos([]);
+        setQuickTikTokUrl('');
+        setQuickTikTokTitle('');
+        setShowAdvanced(false);
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Không thể tải dữ liệu địa điểm.');
@@ -180,6 +273,20 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     }));
   };
 
+  const handleMapsUrlChange = (value: string) => {
+    const parsedCoords = extractCoordsFromGoogleMapsUrl(value);
+    setForm((prev) => ({
+      ...prev,
+      google_maps_url: value,
+      ...(parsedCoords ? { latitude: parsedCoords.lat, longitude: parsedCoords.lng } : {}),
+    }));
+    if (parsedCoords) {
+      setAutoCoordsHint(`Đã tự nhận tọa độ: ${parsedCoords.lat}, ${parsedCoords.lng}`);
+    } else if (!value.trim()) {
+      setAutoCoordsHint('');
+    }
+  };
+
   const toggleSelection = (field: 'category_ids' | 'tag_ids', id: string) => {
     if (!canEdit) return;
     setForm((prev) => {
@@ -195,7 +302,6 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     if (!canEdit || !fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
 
-    // Validate all chosen files immediately
     for (const f of files) {
       const check = validateImageFile(f);
       if (!check.ok) {
@@ -207,7 +313,6 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     setFeedback(null);
 
     if (placeId) {
-      // Upload directly to Supabase Storage for existing place
       setUploadingImages(true);
       try {
         const hasThumb = images.some((img) => img.is_thumbnail);
@@ -228,7 +333,6 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
         setUploadingImages(false);
       }
     } else {
-      // Queue files locally until new place is created, then upload automatically
       const queued: PendingImage[] = files.map((file) => {
         const previewUrl = URL.createObjectURL(file);
         pendingUrlsRef.current.push(previewUrl);
@@ -267,9 +371,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     setFeedback(null);
     try {
       await setPrimaryPlaceImage(placeId, img);
-      setImages((prev) =>
-        prev.map((row) => ({ ...row, is_thumbnail: row.id === img.id }))
-      );
+      setImages((prev) => prev.map((row) => ({ ...row, is_thumbnail: row.id === img.id })));
       setFeedback({ type: 'success', message: 'Đã cập nhật ảnh đại diện chính.' });
     } catch (err) {
       setFeedback({
@@ -329,6 +431,48 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     }
   };
 
+  const handleAddQuickTikTokNow = async () => {
+    if (!canEdit || !placeId || addingTikTok) return;
+    const trimmedUrl = quickTikTokUrl.trim();
+    if (!trimmedUrl) return;
+
+    const parsed = parseTikTokUrl(trimmedUrl);
+    if (!parsed.valid) {
+      setFeedback({ type: 'error', message: parsed.error || 'Link TikTok không hợp lệ.' });
+      return;
+    }
+
+    setAddingTikTok(true);
+    setFeedback(null);
+    try {
+      const savedVideo = await saveAdminVideo({
+        place_id: placeId,
+        title: quickTikTokTitle.trim() || `Review ${form.name.trim() || 'địa điểm'}`,
+        source_type: 'tiktok',
+        tiktok_url: trimmedUrl,
+        aspect_ratio: 'portrait',
+        description: '',
+        display_order: videos.length,
+        status: 'published',
+        actorUserId: session?.user?.id ?? null,
+      });
+      setVideos((prev) => [...prev, savedVideo]);
+      setQuickTikTokUrl('');
+      setQuickTikTokTitle('');
+      setFeedback({
+        type: 'success',
+        message: `Đã gắn video TikTok "${savedVideo.title}" và xuất bản ngay.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Không thể gắn video TikTok.',
+      });
+    } finally {
+      setAddingTikTok(false);
+    }
+  };
+
   const submitForm = async (overrideStatus?: PublishStatus) => {
     if (!canEdit || saving) return;
     setFeedback(null);
@@ -344,14 +488,26 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
       return;
     }
 
-    const minPrice = Number(form.min_price) || 0;
-    const maxPrice = Number(form.max_price) || 0;
+    const minPrice = kStringToVnd(form.min_price);
+    const maxPrice = kStringToVnd(form.max_price);
     if (maxPrice < minPrice) {
       setFeedback({
         type: 'error',
         message: 'Giá tối đa không được nhỏ hơn giá tối thiểu.',
       });
       return;
+    }
+
+    const pendingTikTok = quickTikTokUrl.trim();
+    if (pendingTikTok) {
+      const tikTokCheck = parseTikTokUrl(pendingTikTok);
+      if (!tikTokCheck.valid) {
+        setFeedback({
+          type: 'error',
+          message: tikTokCheck.error || 'Link TikTok không hợp lệ. Hãy kiểm tra lại.',
+        });
+        return;
+      }
     }
 
     const targetStatus = overrideStatus ?? form.status;
@@ -361,7 +517,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
       const saved = await saveAdminPlace({
         id: placeId ?? null,
         name: form.name,
-        slug: form.slug,
+        slug: form.slug || slugifyVietnamese(form.name),
         short_description: form.short_description,
         description: form.description,
         address: form.address,
@@ -381,32 +537,68 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
       setForm((prev) => ({ ...prev, status: saved.status, slug: saved.slug, slugTouched: true }));
 
+      const summaryNotes: string[] = [];
+      let hadPartialError = '';
+
       // Upload queued images when creating a brand new place
       if (!placeId && pendingImages.length > 0) {
         const filesToUpload = pendingImages.map((p) => p.file);
         try {
-          await uploadPlaceImages(saved.id, filesToUpload, 0, false);
+          const { uploaded } = await uploadPlaceImages(saved.id, filesToUpload, 0, false);
           pendingImages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
           setPendingImages([]);
+          summaryNotes.push(`tải ${uploaded.length} ảnh`);
         } catch (uploadErr) {
-          setFeedback({
-            type: 'error',
-            message: `Đã tạo địa điểm "${saved.name}", nhưng lỗi khi tải ảnh: ${
-              uploadErr instanceof Error ? uploadErr.message : 'Lỗi Storage'
-            }`,
-          });
-          navigateTo(`/admin/places/${encodeURIComponent(saved.id)}`, true);
-          return;
+          hadPartialError = `lỗi tải ảnh: ${
+            uploadErr instanceof Error ? uploadErr.message : 'Lỗi Storage'
+          }`;
         }
       }
 
+      // Attach quick TikTok link if provided
+      if (pendingTikTok) {
+        try {
+          const savedVideo = await saveAdminVideo({
+            place_id: saved.id,
+            title: quickTikTokTitle.trim() || `Review ${saved.name}`,
+            source_type: 'tiktok',
+            tiktok_url: pendingTikTok,
+            aspect_ratio: 'portrait',
+            description: '',
+            display_order: videos.length,
+            status: saved.status === 'published' ? 'published' : 'draft',
+            actorUserId: session?.user?.id ?? null,
+          });
+          setVideos((prev) => [...prev, savedVideo]);
+          setQuickTikTokUrl('');
+          setQuickTikTokTitle('');
+          summaryNotes.push('gắn video TikTok');
+        } catch (vidErr) {
+          const vidMsg = vidErr instanceof Error ? vidErr.message : 'Lỗi lưu video';
+          hadPartialError = hadPartialError ? `${hadPartialError}; ${vidMsg}` : vidMsg;
+        }
+      }
+
+      const extras = summaryNotes.length > 0 ? ` (${summaryNotes.join(' + ')})` : '';
+      const finalFeedback: { type: 'success' | 'error'; message: string } = hadPartialError
+        ? {
+            type: 'error',
+            message: `Đã lưu "${saved.name}" (${PUBLISH_STATUS_LABELS[saved.status]}), nhưng ${hadPartialError}.`,
+          }
+        : {
+            type: 'success',
+            message: `Đã lưu địa điểm "${saved.name}" — ${PUBLISH_STATUS_LABELS[saved.status]}${extras}.`,
+          };
+
       if (!placeId) {
+        try {
+          window.sessionStorage.setItem(FLASH_FEEDBACK_KEY, JSON.stringify(finalFeedback));
+        } catch {
+          // Ignore storage error
+        }
         navigateTo(`/admin/places/${encodeURIComponent(saved.id)}`, true);
       } else {
-        setFeedback({
-          type: 'success',
-          message: `Đã lưu địa điểm "${saved.name}" (${PUBLISH_STATUS_LABELS[saved.status]}).`,
-        });
+        setFeedback(finalFeedback);
       }
     } catch (err) {
       setFeedback({
@@ -449,6 +641,8 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     );
   }
 
+  const missingFilterHint = !form.area_id || form.category_ids.length === 0;
+
   return (
     <form onSubmit={handleFormSubmit} className="space-y-5">
       {/* Top Action Bar */}
@@ -464,33 +658,45 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
-            {form.status !== 'draft' && (
+            {(!isEditing || form.status !== 'draft') && (
               <button
                 type="button"
                 disabled={saving}
                 onClick={() => void submitForm('draft')}
                 className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                Chuyển về nháp
+                Lưu nháp
               </button>
             )}
-            <button
-              type="submit"
-              disabled={saving}
-              className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>{isEditing ? 'Lưu thay đổi' : 'Lưu nháp'}</span>
-            </button>
-            {form.status !== 'published' && (
+
+            {isEditing && form.status !== 'published' ? (
+              <>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>Lưu thay đổi</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void submitForm('published')}
+                  className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Xuất bản ngay</span>
+                </button>
+              </>
+            ) : (
               <button
-                type="button"
+                type="submit"
                 disabled={saving}
-                onClick={() => void submitForm('published')}
-                className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="h-10 px-5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>Xuất bản ngay</span>
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>{isEditing ? 'Lưu & cập nhật' : 'Xuất bản ngay'}</span>
               </button>
             )}
           </div>
@@ -499,6 +705,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
             feedback.type === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -527,81 +734,31 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
       {/* 2-Column Responsive Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {/* Main Column (2/3) */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Basic Info */}
+        <div className="lg:col-span-2 space-y-5">
+          {/* Core Info — Fast Publishing */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">Thông tin cơ bản</h2>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="place-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Tên địa điểm <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="place-name"
-                  type="text"
-                  required
-                  disabled={!canEdit}
-                  value={form.name}
-                  onChange={(e) => handleNameChange(e.target.value)}
-                  placeholder="VD: Cà Phê Sân Vườn Lá Xanh"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="place-slug" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Slug URL <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="place-slug"
-                  type="text"
-                  required
-                  disabled={!canEdit}
-                  value={form.slug}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, slug: e.target.value, slugTouched: true }))
-                  }
-                  placeholder="ca-phe-san-vuon-la-xanh"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">Thông tin địa điểm</h2>
+              <span className="text-[11px] text-slate-500">
+                Chỉ cần điền các mục cơ bản là xuất bản được ngay
+              </span>
             </div>
 
             <div>
-              <label htmlFor="place-short" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Mô tả ngắn (hiển thị trên thẻ quẹt Tinder)
+              <label htmlFor="place-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Tên địa điểm <span className="text-red-500">*</span>
               </label>
               <input
-                id="place-short"
+                id="place-name"
                 type="text"
+                required
                 disabled={!canEdit}
-                value={form.short_description}
-                onChange={(e) => setForm((prev) => ({ ...prev, short_description: e.target.value }))}
-                placeholder="1-2 câu nổi bật về không gian, món ngon hoặc điểm thu hút..."
+                value={form.name}
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="VD: Cà Phê Sân Vườn Lá Xanh"
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
               />
             </div>
-
-            <div>
-              <label htmlFor="place-desc" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Mô tả chi tiết
-              </label>
-              <textarea
-                id="place-desc"
-                rows={4}
-                disabled={!canEdit}
-                value={form.description}
-                onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
-                placeholder="Mô tả đầy đủ về địa điểm, giờ mở cửa, chỗ gửi xe, lưu ý cho nhóm đông..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-              />
-            </div>
-          </section>
-
-          {/* Address & Coordinates */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">Vị trí &amp; Bản đồ</h2>
 
             <div>
               <label htmlFor="place-address" className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -640,44 +797,31 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
                 type="url"
                 disabled={!canEdit}
                 value={form.google_maps_url}
-                onChange={(e) => setForm((prev) => ({ ...prev, google_maps_url: e.target.value }))}
-                placeholder="https://maps.google.com/..."
+                onChange={(e) => handleMapsUrlChange(e.target.value)}
+                placeholder="Dán link Google Maps (tự động lấy tọa độ nếu có)"
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
               />
+              {autoCoordsHint && (
+                <p className="mt-1.5 text-xs font-medium text-emerald-700 inline-flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{autoCoordsHint}</span>
+                </p>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="place-lat" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Vĩ độ (Latitude)
-                </label>
-                <input
-                  id="place-lat"
-                  type="number"
-                  step="any"
-                  disabled={!canEdit}
-                  value={form.latitude}
-                  onChange={(e) => setForm((prev) => ({ ...prev, latitude: e.target.value }))}
-                  placeholder="10.8700"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="place-lng" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Kinh độ (Longitude)
-                </label>
-                <input
-                  id="place-lng"
-                  type="number"
-                  step="any"
-                  disabled={!canEdit}
-                  value={form.longitude}
-                  onChange={(e) => setForm((prev) => ({ ...prev, longitude: e.target.value }))}
-                  placeholder="106.8030"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
-              </div>
+            <div>
+              <label htmlFor="place-short" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Mô tả ngắn (hiện ngay trên thẻ quẹt)
+              </label>
+              <input
+                id="place-short"
+                type="text"
+                disabled={!canEdit}
+                value={form.short_description}
+                onChange={(e) => setForm((prev) => ({ ...prev, short_description: e.target.value }))}
+                placeholder="1–2 câu nổi bật về không gian, món ngon hoặc điểm thu hút..."
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+              />
             </div>
           </section>
 
@@ -687,7 +831,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Thư viện hình ảnh</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Hỗ trợ tải nhiều ảnh JPG, PNG, WebP, AVIF (tối đa 10 MB/ảnh) lên Supabase Storage.
+                  Kéo thả nhiều ảnh JPG, PNG, WebP, AVIF (tối đa 10 MB/ảnh). Ảnh đầu tiên tự làm ảnh bìa.
                 </p>
               </div>
               <span className="font-mono tabular-nums text-xs text-slate-500">
@@ -740,7 +884,6 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               </div>
             )}
 
-            {/* Existing Uploaded Images (Edit Mode) */}
             {images.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {images.map((img, index) => {
@@ -822,11 +965,10 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               </div>
             )}
 
-            {/* Queued Images for New Place */}
             {pendingImages.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-medium text-slate-600">
-                  Ảnh chờ tải lên ngay khi lưu địa điểm mới (ảnh đầu tiên sẽ tự làm ảnh đại diện):
+                  Ảnh chờ tải lên ngay khi lưu địa điểm mới (ảnh đầu tiên sẽ tự làm ảnh bìa):
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {pendingImages.map((item, idx) => (
@@ -866,23 +1008,23 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
             )}
 
             {images.length === 0 && pendingImages.length === 0 && (
-              <div className="py-6 text-center text-xs text-slate-500 flex flex-col items-center gap-1.5">
+              <div className="py-5 text-center text-xs text-slate-500 flex flex-col items-center gap-1.5">
                 <ImageIcon className="w-5 h-5 text-slate-300" />
                 <span>Chưa có hình ảnh nào cho địa điểm này.</span>
               </div>
             )}
           </section>
 
-          {/* Linked Videos summary when editing */}
-          {isEditing && (
-            <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900">Video Review liên kết</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Các video review (TikTok hoặc tải lên) gắn với địa điểm này.
-                  </p>
-                </div>
+          {/* Quick TikTok Review Section (Works on both Create and Edit!) */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Video Review TikTok (tùy chọn)</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Dán nhanh link TikTok review quán để hiện ngay trong chế độ xem Video của thẻ quẹt.
+                </p>
+              </div>
+              {isEditing && (
                 <button
                   type="button"
                   onClick={() => navigateTo('/admin/videos')}
@@ -891,44 +1033,245 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
                   <Video className="w-3.5 h-3.5" />
                   <span>Quản lý Video</span>
                 </button>
-              </div>
-
-              {videos.length === 0 ? (
-                <p className="text-xs text-slate-500 py-2">
-                  Chưa có video review nào. Vào mục Video Review để thêm link TikTok hoặc tải video
-                  MP4/WebM.
-                </p>
-              ) : (
-                <ul className="divide-y divide-slate-100 text-sm">
-                  {videos.map((v) => (
-                    <li key={v.id} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-900 truncate">{v.title}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {VIDEO_SOURCE_LABELS[v.source_type]} · {VIDEO_ASPECT_LABELS[v.aspect_ratio]}
-                        </p>
-                      </div>
-                      <span
-                        className={`text-xs font-semibold shrink-0 ${
-                          v.status === 'published'
-                            ? 'text-emerald-700'
-                            : v.status === 'draft'
-                              ? 'text-amber-700'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {PUBLISH_STATUS_LABELS[v.status]}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
               )}
-            </section>
-          )}
+            </div>
+
+            {canEdit && (
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-7">
+                  <label htmlFor="quick-tiktok-url" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Link video TikTok
+                  </label>
+                  <input
+                    id="quick-tiktok-url"
+                    type="url"
+                    disabled={saving || addingTikTok}
+                    value={quickTikTokUrl}
+                    onChange={(e) => setQuickTikTokUrl(e.target.value)}
+                    placeholder="https://www.tiktok.com/@user/video/..."
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                </div>
+                <div className={isEditing ? 'sm:col-span-3' : 'sm:col-span-5'}>
+                  <label htmlFor="quick-tiktok-title" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tiêu đề ngắn (tùy chọn)
+                  </label>
+                  <input
+                    id="quick-tiktok-title"
+                    type="text"
+                    disabled={saving || addingTikTok}
+                    value={quickTikTokTitle}
+                    onChange={(e) => setQuickTikTokTitle(e.target.value)}
+                    placeholder="VD: Review món nổi bật"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                </div>
+                {isEditing && (
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      disabled={addingTikTok || !quickTikTokUrl.trim()}
+                      onClick={() => void handleAddQuickTikTokNow()}
+                      className="w-full h-10 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {addingTikTok ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>Gắn ngay</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {videos.length > 0 && (
+              <ul className="divide-y divide-slate-100 text-sm border-t border-slate-100 pt-2">
+                {videos.map((v) => (
+                  <li key={v.id} className="py-2 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 truncate">{v.title}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {VIDEO_SOURCE_LABELS[v.source_type]} · {VIDEO_ASPECT_LABELS[v.aspect_ratio]}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold shrink-0 ${
+                        v.status === 'published'
+                          ? 'text-emerald-700'
+                          : v.status === 'draft'
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {PUBLISH_STATUS_LABELS[v.status]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* Collapsible Advanced Options */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              aria-expanded={showAdvanced}
+              className="w-full px-5 sm:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
+            >
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Tùy chọn nâng cao (không bắt buộc)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Slug URL, tọa độ GPS, mô tả chi tiết, đơn vị giá, ghi chú giá và Tags nổi bật.
+                </p>
+              </div>
+              {showAdvanced ? (
+                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+            </button>
+
+            {showAdvanced && (
+              <div className="px-5 sm:px-6 pb-6 pt-2 border-t border-slate-100 space-y-4">
+                <div>
+                  <label htmlFor="place-slug" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Slug URL (tự động tạo từ tên địa điểm)
+                  </label>
+                  <input
+                    id="place-slug"
+                    type="text"
+                    disabled={!canEdit}
+                    value={form.slug}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, slug: e.target.value, slugTouched: true }))
+                    }
+                    placeholder="ca-phe-san-vuon-la-xanh"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="place-lat" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Vĩ độ (Latitude)
+                    </label>
+                    <input
+                      id="place-lat"
+                      type="number"
+                      step="any"
+                      disabled={!canEdit}
+                      value={form.latitude}
+                      onChange={(e) => setForm((prev) => ({ ...prev, latitude: e.target.value }))}
+                      placeholder="10.8700"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="place-lng" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Kinh độ (Longitude)
+                    </label>
+                    <input
+                      id="place-lng"
+                      type="number"
+                      step="any"
+                      disabled={!canEdit}
+                      value={form.longitude}
+                      onChange={(e) => setForm((prev) => ({ ...prev, longitude: e.target.value }))}
+                      placeholder="106.8030"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="place-desc" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Mô tả chi tiết
+                  </label>
+                  <textarea
+                    id="place-desc"
+                    rows={3}
+                    disabled={!canEdit}
+                    value={form.description}
+                    onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
+                    placeholder="Giờ mở cửa, chỗ gửi xe, lưu ý cho nhóm đông..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="place-price-unit" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Đơn vị tính
+                    </label>
+                    <input
+                      id="place-price-unit"
+                      type="text"
+                      disabled={!canEdit}
+                      value={form.price_unit}
+                      onChange={(e) => setForm((prev) => ({ ...prev, price_unit: e.target.value }))}
+                      placeholder="đồng/người, đồng/giờ..."
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="place-price-note" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Ghi chú giá
+                    </label>
+                    <input
+                      id="place-price-note"
+                      type="text"
+                      disabled={!canEdit}
+                      value={form.price_note}
+                      onChange={(e) => setForm((prev) => ({ ...prev, price_note: e.target.value }))}
+                      placeholder="VD: Miễn phí gửi xe, giảm 10% sinh viên..."
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700 mb-2">
+                    Tags nổi bật
+                  </span>
+                  {tags.length === 0 ? (
+                    <p className="text-xs text-slate-400">Chưa có tag nào.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {tags.map((tag) => {
+                        const selected = form.tag_ids.includes(tag.id);
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => toggleSelection('tag_ids', tag.id)}
+                            className={`h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                              selected
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {tag.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Right Sidebar Column (1/3) */}
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Publishing Status */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h2 className="text-sm font-bold text-slate-900">Trạng thái xuất bản</h2>
@@ -941,19 +1284,19 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               }
               className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
             >
+              <option value="published">Đã xuất bản (hiện ngay trên User Web App)</option>
               <option value="draft">Nháp (chỉ Admin thấy)</option>
-              <option value="published">Đã xuất bản (hiện trên User Web App)</option>
               <option value="archived">Lưu trữ (ẩn khỏi User Web App)</option>
             </select>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Chỉ địa điểm ở trạng thái <strong>Đã xuất bản</strong> mới được hiển thị công khai
-              cho người dùng quẹt chọn.
+              Địa điểm ở trạng thái <strong>Đã xuất bản</strong> sẽ tự động đồng bộ sang mọi tài
+              khoản User khi tạo phòng mới hoặc tìm chế độ Solo.
             </p>
           </section>
 
-          {/* Area, Categories & Tags */}
+          {/* Area & Categories */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">Phân loại</h2>
+            <h2 className="text-sm font-bold text-slate-900">Phân loại hiển thị</h2>
 
             <div>
               <label htmlFor="place-area" className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1005,103 +1348,101 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               )}
             </div>
 
-            <div>
-              <span className="block text-xs font-semibold text-slate-700 mb-2">
-                Tags nổi bật
-              </span>
-              {tags.length === 0 ? (
-                <p className="text-xs text-slate-400">Chưa có tag nào.</p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {tags.map((tag) => {
-                    const selected = form.tag_ids.includes(tag.id);
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        disabled={!canEdit}
-                        onClick={() => toggleSelection('tag_ids', tag.id)}
-                        className={`h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                          selected
-                            ? 'border-slate-900 bg-slate-900 text-white'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        {tag.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            {missingFilterHint && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                Gợi ý: Nên chọn đủ <strong>Khu vực</strong> và ít nhất 1 <strong>Danh mục</strong>{' '}
+                để địa điểm xuất hiện chính xác khi người dùng tạo phòng.
+              </p>
+            )}
           </section>
 
-          {/* Pricing */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">Chi phí dự kiến</h2>
+          {/* Pricing — Easy "k" (thousand VNĐ) input + 1-tap Presets */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Chi phí dự kiến</h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Nhập số nghìn đồng (VD: gõ <strong>150</strong> = 150.000 ₫) hoặc bấm chọn nhanh.
+              </p>
+            </div>
+
+            {/* 1-tap Presets */}
+            <div className="flex flex-wrap gap-1.5">
+              {PRICE_PRESETS_K.map((preset) => {
+                const isSelected =
+                  kStringToVnd(form.min_price) === preset.minK * 1000 &&
+                  kStringToVnd(form.max_price) === preset.maxK * 1000;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        min_price: String(preset.minK),
+                        max_price: String(preset.maxK),
+                      }))
+                    }
+                    className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                      isSelected
+                        ? 'border-orange-600 bg-orange-50 text-orange-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="place-min-price" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Giá từ (VNĐ)
+                  Giá từ
                 </label>
-                <input
-                  id="place-min-price"
-                  type="number"
-                  min={0}
-                  step={1000}
-                  disabled={!canEdit}
-                  value={form.min_price}
-                  onChange={(e) => setForm((prev) => ({ ...prev, min_price: e.target.value }))}
-                  className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
+                <div className="relative">
+                  <input
+                    id="place-min-price"
+                    type="number"
+                    min={0}
+                    step={5}
+                    disabled={!canEdit}
+                    value={form.min_price}
+                    onChange={(e) => setForm((prev) => ({ ...prev, min_price: e.target.value }))}
+                    placeholder="50"
+                    className="w-full h-11 pl-3 pr-14 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400 pointer-events-none">
+                    .000 ₫
+                  </span>
+                </div>
               </div>
 
               <div>
                 <label htmlFor="place-max-price" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Đến (VNĐ)
+                  Đến
                 </label>
-                <input
-                  id="place-max-price"
-                  type="number"
-                  min={0}
-                  step={1000}
-                  disabled={!canEdit}
-                  value={form.max_price}
-                  onChange={(e) => setForm((prev) => ({ ...prev, max_price: e.target.value }))}
-                  className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                />
+                <div className="relative">
+                  <input
+                    id="place-max-price"
+                    type="number"
+                    min={0}
+                    step={5}
+                    disabled={!canEdit}
+                    value={form.max_price}
+                    onChange={(e) => setForm((prev) => ({ ...prev, max_price: e.target.value }))}
+                    placeholder="250"
+                    className="w-full h-11 pl-3 pr-14 rounded-xl border border-slate-300 font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400 pointer-events-none">
+                    .000 ₫
+                  </span>
+                </div>
               </div>
             </div>
 
-            <div>
-              <label htmlFor="place-price-unit" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Đơn vị tính
-              </label>
-              <input
-                id="place-price-unit"
-                type="text"
-                disabled={!canEdit}
-                value={form.price_unit}
-                onChange={(e) => setForm((prev) => ({ ...prev, price_unit: e.target.value }))}
-                placeholder="đồng/người, đồng/giờ, đồng/bàn..."
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="place-price-note" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Ghi chú giá
-              </label>
-              <input
-                id="place-price-note"
-                type="text"
-                disabled={!canEdit}
-                value={form.price_note}
-                onChange={(e) => setForm((prev) => ({ ...prev, price_note: e.target.value }))}
-                placeholder="VD: Miễn phí gửi xe, giảm 10% sinh viên..."
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-              />
+            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2 text-xs font-mono font-semibold text-slate-700 tabular-nums">
+              {formatPreviewVndRange(form.min_price, form.max_price)}
             </div>
           </section>
         </div>

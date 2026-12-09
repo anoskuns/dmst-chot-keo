@@ -4,9 +4,16 @@
   --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", system-ui, sans-serif;
   --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  /* WCAG AA-compliant brand orange tokens (>= 4.5:1 contrast with white & light surfaces) */
+  --color-orange-600: #c83b00;
+  --color-orange-700: #a52f00;
 }
 
 @layer base {
+  html, body {
+    overflow-x: clip;
+  }
+
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;

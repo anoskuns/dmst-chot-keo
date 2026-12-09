@@ -433,10 +433,17 @@ export function buildShareSummaryText(
   budgetSummary: BudgetSummary,
   placeSummary: PlaceSummary
 ): string {
-  // Only include enabled modules in the shareable summary string
-  const parts: string[] = [`Kèo: ${room.title} (${room.area})`];
   const confirmedSlots = getConfirmedSlots(room.confirmedPlan);
   const confirmedPlaces = getConfirmedPlaces(room.confirmedPlan);
+  const isConfirmed = Boolean(room.confirmedPlan);
+  const lines: string[] = [];
+
+  lines.push(isConfirmed ? `🎉 CHỐT KÈO: ${room.title}` : `📌 CẬP NHẬT KÈO: ${room.title}`);
+  lines.push('━━━━━━━━━━━━━━━━━━');
+
+  if (room.area) {
+    lines.push(`📍 Khu vực: ${room.area}`);
+  }
 
   if (room.features.time) {
     let timeText = 'Chưa chốt (chờ thêm phản hồi)';
@@ -445,38 +452,74 @@ export function buildShareSummaryText(
     } else if (room.confirmedPlan?.slotLabel) {
       timeText = room.confirmedPlan.slotLabel;
     } else if (timeSummary.status === 'winner' && timeSummary.topSlots[0]) {
-      timeText = `${timeSummary.topSlots[0].label} (${timeSummary.topSlots[0].count}/${timeSummary.totalMembers} rảnh)`;
+      timeText = `${timeSummary.topSlots[0].label} (${timeSummary.topSlots[0].count}/${timeSummary.totalMembers} bạn rảnh)`;
     } else if (timeSummary.status === 'tie' && timeSummary.topSlots.length > 1) {
-      timeText = `Đồng hạng: ${timeSummary.topSlots.map((s) => s.label).join(' / ')}`;
+      timeText = `Đang đồng hạng: ${timeSummary.topSlots.map((s) => s.label).join(' / ')}`;
     }
-    parts.push(`Thời gian: ${timeText}`);
+    lines.push(`🗓️ Thời gian: ${timeText}`);
   }
 
   if (room.features.budget) {
     let budgetText = 'Chưa đủ phản hồi';
     if (budgetSummary.submittedCount > 0) {
-      budgetText = `${budgetSummary.displayText}/người (${budgetSummary.submittedCount}/${budgetSummary.totalMembers} phản hồi)`;
+      budgetText = `${budgetSummary.displayText}/người (${budgetSummary.submittedCount}/${budgetSummary.totalMembers} đã nhập)`;
     }
-    parts.push(`Ngân sách đề xuất: ${budgetText}`);
+    lines.push(`💰 Ngân sách chung: ${budgetText}`);
   }
 
   if (room.features.places) {
-    let placeText = 'Chưa có lượt bình chọn';
     if (confirmedPlaces.length > 0) {
-      placeText = `${confirmedPlaces.map((p) => p.name).join(' & ')} (Đã chốt ${confirmedPlaces.length} kèo)`;
+      lines.push(
+        confirmedPlaces.length > 1
+          ? `🏠 Địa điểm đã chốt (${confirmedPlaces.length} lựa chọn):`
+          : '🏠 Địa điểm đã chốt:'
+      );
+      for (const choice of confirmedPlaces) {
+        const matchedPlace = room.places.find((p) => p.id === choice.id);
+        const mapsUrl = choice.googleMapsUrl || matchedPlace?.googleMapsUrl;
+        lines.push(`   • ${choice.name}`);
+        if (mapsUrl) {
+          lines.push(`     🗺️ Maps: ${mapsUrl}`);
+        }
+      }
     } else if (room.confirmedPlan?.placeName) {
-      placeText = `${room.confirmedPlan.placeName} (Đã xác nhận)`;
+      lines.push(`🏠 Địa điểm đã chốt: ${room.confirmedPlan.placeName}`);
     } else if (placeSummary.status === 'winner' && placeSummary.leaders[0]) {
-      placeText = `${placeSummary.leaders[0].place.name} (${placeSummary.leaders[0].likes} lượt thích)`;
+      const top = placeSummary.leaders[0];
+      lines.push(`🏆 Đang dẫn đầu: ${top.place.name} (${top.likes} lượt thích)`);
+      if (top.place.googleMapsUrl) {
+        lines.push(`   🗺️ Maps: ${top.place.googleMapsUrl}`);
+      }
     } else if (placeSummary.status === 'tie' && placeSummary.leaders.length > 1) {
-      placeText = `Đồng hạng: ${placeSummary.leaders
-        .map((l) => l.place.name)
-        .join(' & ')} (${placeSummary.topLikes} lượt thích)`;
+      lines.push(
+        `⚖️ Đang đồng hạng (${placeSummary.topLikes} lượt thích): ${placeSummary.leaders
+          .map((l) => l.place.name)
+          .join(' & ')}`
+      );
+    } else {
+      lines.push('🏠 Địa điểm: Chưa có lượt bình chọn');
     }
-    parts.push(`Địa điểm: ${placeText}`);
   }
 
-  return parts.join(' | ');
+  if (room.members.length > 0) {
+    const names = room.members
+      .map((m) => m.nickname.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    const suffix =
+      room.members.length > names.length ? ` +${room.members.length - names.length} bạn` : '';
+    lines.push(`👥 Tham gia (${room.members.length}): ${names.join(', ')}${suffix}`);
+  }
+
+  if (room.confirmedPlan?.confirmedBy) {
+    const timeSuffix = room.confirmedPlan.confirmedAt ? ` lúc ${room.confirmedPlan.confirmedAt}` : '';
+    lines.push(`✅ Chốt bởi: ${room.confirmedPlan.confirmedBy}${timeSuffix}`);
+  }
+
+  lines.push('━━━━━━━━━━━━━━━━━━');
+  lines.push(`🔗 Xem phòng: ${buildInviteLink(room.code)}`);
+
+  return lines.join('\n');
 }
 
 export function buildInviteLink(roomCode: string): string {

@@ -10,6 +10,7 @@ import {
   requireSupabaseClient,
   slugifyVietnamese,
 } from '../lib/supabase';
+import { invalidatePublicCatalogCache } from './publicCatalogService';
 import {
   AdminPlaceDetail,
   AdminPlaceWithRelations,
@@ -273,6 +274,7 @@ export async function saveAdminPlace(input: SavePlaceInput): Promise<PlaceRow> {
     }
   }
 
+  invalidatePublicCatalogCache();
   return savedPlace;
 }
 
@@ -292,6 +294,7 @@ export async function updatePlaceStatus(
   if (error) {
     throw new Error(formatSupabaseError(error, 'Không thể cập nhật trạng thái xuất bản.'));
   }
+  invalidatePublicCatalogCache();
   return data as PlaceRow;
 }
 
@@ -322,6 +325,7 @@ export async function deleteAdminPlace(placeId: string): Promise<void> {
   if (error) {
     throw new Error(formatSupabaseError(error, 'Không thể xóa địa điểm này.'));
   }
+  invalidatePublicCatalogCache();
 }
 
 /* ==================== MULTI-IMAGE UPLOAD & MANAGEMENT ==================== */
@@ -403,6 +407,7 @@ export async function uploadPlaceImages(
     }
   }
 
+  invalidatePublicCatalogCache();
   return { uploaded, newThumbnailUrl };
 }
 
@@ -434,6 +439,7 @@ export async function setPrimaryPlaceImage(placeId: string, image: PlaceImageRow
   if (placeErr) {
     throw new Error(formatSupabaseError(placeErr, 'Không thể đồng bộ ảnh đại diện địa điểm.'));
   }
+  invalidatePublicCatalogCache();
 }
 
 export async function reorderPlaceImages(orderedImages: PlaceImageRow[]): Promise<void> {
@@ -474,9 +480,11 @@ export async function deletePlaceImage(
       return { nextThumbnailId: fallbackImg.id, nextThumbnailUrl: fallbackImg.image_url };
     }
     await supabase.from('places').update({ thumbnail_url: '' }).eq('id', placeId);
+    invalidatePublicCatalogCache();
     return { nextThumbnailId: null, nextThumbnailUrl: '' };
   }
 
+  invalidatePublicCatalogCache();
   const currentThumb = remainingImages.find((img) => img.is_thumbnail);
   return {
     nextThumbnailId: currentThumb?.id ?? null,
