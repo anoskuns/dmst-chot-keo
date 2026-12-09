@@ -1,5 +1,11 @@
-import { useState } from 'react';
-import { ArrowUpRight, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, FileText, Mail, ShieldCheck, X } from 'lucide-react';
+import {
+  LEGAL_CONTACT_EMAIL,
+  LEGAL_OPERATOR_NAME,
+  PRIVACY_POLICY_DOC,
+  TERMS_OF_SERVICE_DOC,
+} from '../constants/legalContent';
 
 interface FooterProps {
   onNavigateHome: () => void;
@@ -15,6 +21,22 @@ export function Footer({
   onOpenDemo,
 }: FooterProps) {
   const [legalDialog, setLegalDialog] = useState<'privacy' | 'terms' | null>(null);
+
+  useEffect(() => {
+    if (!legalDialog) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLegalDialog(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [legalDialog]);
+
+  const activeDoc =
+    legalDialog === 'privacy'
+      ? PRIVACY_POLICY_DOC
+      : legalDialog === 'terms'
+        ? TERMS_OF_SERVICE_DOC
+        : null;
 
   return (
     <>
@@ -93,7 +115,7 @@ export function Footer({
               </ul>
             </div>
 
-            {/* Legal Placeholders */}
+            {/* Legal Documents */}
             <div className="lg:col-span-2 space-y-3">
               <h3 className="text-xs font-bold text-slate-900 tracking-wide">Pháp lý</h3>
               <ul className="space-y-2 text-sm text-slate-600">
@@ -120,49 +142,141 @@ export function Footer({
           </div>
 
           <div className="pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
-            <p>© {new Date().getFullYear()} Chốt Kèo. Bản quyền thuộc về Chốt Kèo.</p>
-            <p>Hồ sơ cá nhân & lịch sử kèo được lưu an toàn qua Firebase.</p>
+            <p>© {new Date().getFullYear()} Chốt Kèo. Bản quyền thuộc về {LEGAL_OPERATOR_NAME}.</p>
           </div>
         </div>
       </footer>
 
-      {/* Clean Placeholder Notice Modal for Legal Links */}
-      {legalDialog && (
+      {/* Detailed Legal Modal (Privacy Policy & Terms of Service) */}
+      {activeDoc && legalDialog && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4"
+          aria-labelledby="legal-dialog-title"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
           onClick={() => setLegalDialog(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-w-md w-full bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-xl"
+            className="w-full sm:max-w-2xl max-h-[88vh] bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
           >
-            <div className="flex items-start justify-between gap-4">
-              <h2 className="text-lg font-bold text-slate-900">
-                {legalDialog === 'privacy' ? 'Chính sách quyền riêng tư' : 'Điều khoản sử dụng'}
-              </h2>
+            {/* Fixed Header + Tab Switcher */}
+            <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-200 space-y-3 shrink-0">
+              <div className="flex items-start justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                    {legalDialog === 'privacy' ? (
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>Hiệu lực từ {activeDoc.effectiveDate}</span>
+                  </div>
+                  <h2
+                    id="legal-dialog-title"
+                    className="text-lg sm:text-xl font-extrabold text-slate-900 font-display"
+                  >
+                    {activeDoc.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {activeDoc.subtitle}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setLegalDialog(null)}
+                  aria-label="Đóng cửa sổ pháp lý"
+                  className="min-w-[40px] min-h-[40px] -mr-2 -mt-1 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 inline-flex items-center justify-center shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Chuyển đổi tài liệu pháp lý"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={legalDialog === 'privacy'}
+                  onClick={() => setLegalDialog('privacy')}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    legalDialog === 'privacy'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Chính sách quyền riêng tư
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={legalDialog === 'terms'}
+                  onClick={() => setLegalDialog('terms')}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    legalDialog === 'terms'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Điều khoản sử dụng
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="px-5 sm:px-6 py-5 overflow-y-auto space-y-5 text-sm text-slate-700 leading-relaxed">
+              {activeDoc.sections.map((section) => (
+                <section key={section.title} className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">{section.title}</h3>
+                  {section.paragraphs?.map((para, idx) => (
+                    <p key={idx} className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                      {para}
+                    </p>
+                  ))}
+                  {section.bullets && section.bullets.length > 0 && (
+                    <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm text-slate-600">
+                      {section.bullets.map((item, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              ))}
+
+              {/* Contact Strip */}
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-900">{LEGAL_OPERATOR_NAME}</p>
+                  <p className="text-slate-600">
+                    Hỗ trợ người dùng & tiếp nhận yêu cầu liên quan tới dữ liệu cá nhân.
+                  </p>
+                </div>
+                <a
+                  href={`mailto:${LEGAL_CONTACT_EMAIL}`}
+                  className="inline-flex items-center gap-1.5 font-mono font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap shrink-0"
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>{LEGAL_CONTACT_EMAIL}</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Fixed Footer */}
+            <div className="px-5 sm:px-6 py-4 border-t border-slate-200 bg-white shrink-0">
               <button
                 type="button"
                 onClick={() => setLegalDialog(null)}
-                aria-label="Đóng"
-                className="min-w-[36px] min-h-[36px] -mr-1 -mt-1 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 inline-flex items-center justify-center"
+                className="w-full min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
               >
-                <X className="w-4 h-4" />
+                Tôi đã đọc và hiểu
               </button>
             </div>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Nội dung chi tiết đang được hoàn thiện. Hiện tại, thông tin tài khoản và lịch sử chuyến
-              đi của bạn trên Chốt Kèo chỉ hiển thị riêng cho chủ tài khoản và mức ngân sách cá nhân
-              trong phòng không bao giờ hiển thị kèm tên cho thành viên khác.
-            </p>
-            <button
-              type="button"
-              onClick={() => setLegalDialog(null)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
-            >
-              Đã hiểu
-            </button>
           </div>
         </div>
       )}

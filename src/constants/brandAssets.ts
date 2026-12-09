@@ -1,10 +1,3 @@
-import vnCollageImg from '../img assets/01-vn.webp';
-import vnTerraceArtImg from '../img assets/02-vn-art.webp';
-import vnHighlandsArtImg from '../img assets/03-vn-art.webp';
-import mocChauImg from '../img assets/04-moc-chau.webp';
-import haLongImg from '../img assets/05-ha-long.webp';
-import phongNhaImg from '../img assets/06-Phong-nha.webp';
-
 /**
  * Official Chốt Kèo visual assets provided for brand consistency across
  * navigation, favicon, landing hero, auth modal, results, and Trip Planner.
@@ -20,15 +13,40 @@ export const BRAND_ASSETS = {
   badgeKeoThom: '/assets/aistudio/05-cutout_30b78339.webp',
 } as const;
 
+export interface HomeGalleryImage {
+  src: string;
+  alt: string;
+}
+
 /**
- * Curated Vietnam art & landscape gallery for the HomeView editorial showcase.
- * Static ES imports ensure Vite bundles & hashes all assets cleanly across all routes.
+ * Auto-discovers all top-level images directly inside `src/img assets/`
+ * (subfolders such as `_nhap/` or `_cu/` are intentionally excluded).
+ * Dropping or removing files in `src/img assets/` automatically updates
+ * both Vite dev HMR and production builds without manual imports.
  */
-export const HOME_GALLERY_IMAGES: ReadonlyArray<{ src: string; alt: string }> = [
-  { src: haLongImg, alt: '' },
-  { src: vnHighlandsArtImg, alt: '' },
-  { src: mocChauImg, alt: '' },
-  { src: vnTerraceArtImg, alt: '' },
-  { src: phongNhaImg, alt: '' },
-  { src: vnCollageImg, alt: '' },
-];
+const homeGalleryModules = import.meta.glob<string>(
+  '../img assets/*.{webp,png,jpg,jpeg,avif,WEBP,PNG,JPG,JPEG,AVIF}',
+  { eager: true, import: 'default' }
+);
+
+export const HOME_GALLERY_IMAGES: ReadonlyArray<HomeGalleryImage> = Object.entries(
+  homeGalleryModules
+)
+  .sort(([pathA], [pathB]) =>
+    pathA.localeCompare(pathB, undefined, { numeric: true, sensitivity: 'base' })
+  )
+  .map(([, src]) => ({ src, alt: '' }));
+
+/**
+ * Returns a freshly shuffled copy (Fisher-Yates) for randomized slideshow order on each visit.
+ */
+export function shuffleHomeGalleryImages(
+  images: ReadonlyArray<HomeGalleryImage>
+): HomeGalleryImage[] {
+  const result = [...images];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}

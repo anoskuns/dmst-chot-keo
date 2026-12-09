@@ -1,17 +1,37 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { ArrowRight, Plus } from 'lucide-react';
 import {
-  ArrowRight,
-  CalendarDays,
-  Map as MapIcon,
-  MapPin,
-  Plus,
-  ShieldCheck,
-} from 'lucide-react';
-import { HOME_GALLERY_IMAGES } from '../constants/brandAssets';
+  BRAND_ASSETS,
+  HOME_GALLERY_IMAGES,
+  shuffleHomeGalleryImages,
+} from '../constants/brandAssets';
 import { ModeSwitcher } from './ModeSwitcher';
 
 const SLIDE_INTERVAL_MS = 4200;
+
+const HOME_BRAND_STRIP_CARDS = [
+  {
+    id: 'mascot-hero',
+    src: BRAND_ASSETS.mascotHero,
+    surfaceClass: 'bg-orange-50/75 border-orange-100/90',
+  },
+  {
+    id: 'phone-vote',
+    src: BRAND_ASSETS.phoneVote,
+    surfaceClass: 'bg-emerald-50/75 border-emerald-100/90',
+  },
+  {
+    id: 'schedule-notepad',
+    src: BRAND_ASSETS.scheduleNotepad,
+    surfaceClass: 'bg-sky-50/75 border-sky-100/90',
+  },
+  {
+    id: 'backpack-camp',
+    src: BRAND_ASSETS.backpackCamp,
+    surfaceClass: 'bg-amber-50/75 border-amber-100/90',
+  },
+] as const;
 
 interface HomeViewProps {
   onCreateRoom: () => void;
@@ -25,26 +45,39 @@ export function HomeView({
   onSwitchToSolo,
 }: HomeViewProps) {
   const prefersReducedMotion = useReducedMotion();
+  const [galleryImages, setGalleryImages] = useState(() =>
+    shuffleHomeGalleryImages(HOME_GALLERY_IMAGES)
+  );
   const [activeIndex, setActiveIndex] = useState(0);
+  const prevSourceRef = useRef(HOME_GALLERY_IMAGES);
+
+  // Sync live when images are added/removed in `src/img assets/` during dev HMR
+  useEffect(() => {
+    if (prevSourceRef.current === HOME_GALLERY_IMAGES) return;
+    prevSourceRef.current = HOME_GALLERY_IMAGES;
+    setGalleryImages(shuffleHomeGalleryImages(HOME_GALLERY_IMAGES));
+    setActiveIndex(0);
+  }, [HOME_GALLERY_IMAGES]);
 
   // Auto-advance the ambient Gallery Art frame smoothly without user interaction
   useEffect(() => {
-    if (prefersReducedMotion || HOME_GALLERY_IMAGES.length <= 1) return;
+    if (prefersReducedMotion || galleryImages.length <= 1) return;
     const timer = window.setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % HOME_GALLERY_IMAGES.length);
+      setActiveIndex((prev) => (prev + 1) % galleryImages.length);
     }, SLIDE_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [prefersReducedMotion]);
+  }, [prefersReducedMotion, galleryImages.length]);
 
   // Preload the next artwork in the sequence for zero-flash transitions
   useEffect(() => {
-    if (HOME_GALLERY_IMAGES.length <= 1) return;
-    const nextIdx = (activeIndex + 1) % HOME_GALLERY_IMAGES.length;
+    if (galleryImages.length <= 1) return;
+    const nextIdx = (activeIndex + 1) % galleryImages.length;
     const img = new Image();
-    img.src = HOME_GALLERY_IMAGES[nextIdx].src;
-  }, [activeIndex]);
+    img.src = galleryImages[nextIdx].src;
+  }, [activeIndex, galleryImages]);
 
-  const currentArt = HOME_GALLERY_IMAGES[activeIndex];
+  const currentArt =
+    galleryImages.length > 0 ? galleryImages[activeIndex % galleryImages.length] : null;
 
   return (
     <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-16 sm:pt-10 sm:pb-24 space-y-16 sm:space-y-20">
@@ -98,56 +131,60 @@ export function HomeView({
             aria-hidden="true"
             className="relative w-full aspect-[16/10] lg:aspect-auto lg:min-h-[420px] rounded-[28px] overflow-hidden border border-slate-200/90 bg-slate-900 shadow-sm pointer-events-none select-none"
           >
-            <AnimatePresence initial={false} mode="sync">
-              <motion.img
-                key={activeIndex}
-                src={currentArt.src}
-                alt={currentArt.alt}
-                draggable={false}
-                decoding="async"
-                initial={prefersReducedMotion ? { opacity: 1, x: 0 } : { x: '100%', scale: 1.04 }}
-                animate={{ x: '0%', scale: 1 }}
-                exit={prefersReducedMotion ? { opacity: 0 } : { x: '-100%', scale: 0.98 }}
-                transition={{
-                  duration: prefersReducedMotion ? 0.01 : 0.85,
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                className="absolute inset-0 w-full h-full object-cover"
-              />
-            </AnimatePresence>
+            {currentArt ? (
+              <AnimatePresence initial={false} mode="sync">
+                <motion.img
+                  key={`${activeIndex}-${currentArt.src}`}
+                  src={currentArt.src}
+                  alt={currentArt.alt}
+                  draggable={false}
+                  decoding="async"
+                  initial={prefersReducedMotion ? { opacity: 1, x: 0 } : { x: '100%', scale: 1.04 }}
+                  animate={{ x: '0%', scale: 1 }}
+                  exit={prefersReducedMotion ? { opacity: 0 } : { x: '-100%', scale: 0.98 }}
+                  transition={{
+                    duration: prefersReducedMotion ? 0.01 : 0.85,
+                    ease: [0.22, 1, 0.36, 1],
+                  }}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              </AnimatePresence>
+            ) : (
+              <div className="absolute inset-0 bg-orange-50/70 flex items-center justify-center p-10">
+                <img
+                  src={BRAND_ASSETS.mascotHero}
+                  alt=""
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
           </div>
         </div>
       </section>
 
-      {/* Clean 4-Step Editorial Feature Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-t border-slate-200 pt-10">
-        <div className="space-y-2.5">
-          <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">
-            <CalendarDays className="w-5 h-5" aria-hidden="true" />
+      {/* Pure Visual Brand Showcase Strip (Static, Non-interactive, Zero Text) */}
+      <section
+        aria-hidden="true"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 border-t border-slate-200 pt-10 pointer-events-none select-none"
+      >
+        {HOME_BRAND_STRIP_CARDS.map((card) => (
+          <div
+            key={card.id}
+            className={`relative rounded-3xl border aspect-[4/3] sm:aspect-[5/4] p-4 sm:p-5 flex items-center justify-center overflow-hidden min-w-0 ${card.surfaceClass}`}
+          >
+            <img
+              src={card.src}
+              alt=""
+              draggable={false}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain drop-shadow-[0_10px_18px_rgba(15,23,42,0.08)]"
+            />
           </div>
-          <h2 className="text-sm font-bold text-slate-900">01. Heatmap giờ rảnh</h2>
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <h2 className="text-sm font-bold text-slate-900">02. Ngân sách kín</h2>
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center">
-            <MapPin className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <h2 className="text-sm font-bold text-slate-900">03. Quẹt địa điểm</h2>
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-800 flex items-center justify-center">
-            <MapIcon className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <h2 className="text-sm font-bold text-slate-900">04. Lập lịch trình</h2>
-        </div>
+        ))}
       </section>
     </main>
   );
