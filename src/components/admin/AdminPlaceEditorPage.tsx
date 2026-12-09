@@ -1,4 +1,4 @@
-import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -7,10 +7,12 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  History,
   Image as ImageIcon,
   Loader2,
   MapPin,
   Plus,
+  RotateCcw,
   Save,
   Star,
   Trash2,
@@ -106,6 +108,99 @@ function formatPreviewVndRange(minKStr: string, maxKStr: string): string {
 }
 
 const FLASH_FEEDBACK_KEY = 'chotkeo_admin_place_flash_v1';
+const DRAFT_STORAGE_PREFIX = 'chotkeo_admin_place_draft_v1:';
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface PlaceDraftPayload {
+  form: PlaceFormState;
+  quickTikTokUrl: string;
+  quickTikTokTitle: string;
+  savedAt: number;
+}
+
+function getPlaceDraftKey(placeId?: string): string {
+  return `${DRAFT_STORAGE_PREFIX}${placeId ?? 'new'}`;
+}
+
+function serializeEditorSnapshot(
+  form: PlaceFormState,
+  quickTikTokUrl: string,
+  quickTikTokTitle: string
+): string {
+  return JSON.stringify({ form, quickTikTokUrl, quickTikTokTitle });
+}
+
+function readPlaceDraft(key: string, fallbackForm: PlaceFormState): PlaceDraftPayload | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlaceDraftPayload>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.form || typeof parsed.form !== 'object') {
+      window.localStorage.removeItem(key);
+      return null;
+    }
+    const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : 0;
+    if (!savedAt || Date.now() - savedAt > DRAFT_TTL_MS) {
+      window.localStorage.removeItem(key);
+      return null;
+    }
+    const mergedForm: PlaceFormState = {
+      ...fallbackForm,
+      ...parsed.form,
+      category_ids: Array.isArray(parsed.form.category_ids)
+        ? parsed.form.category_ids.filter((id): id is string => typeof id === 'string')
+        : fallbackForm.category_ids,
+      tag_ids: Array.isArray(parsed.form.tag_ids)
+        ? parsed.form.tag_ids.filter((id): id is string => typeof id === 'string')
+        : fallbackForm.tag_ids,
+    };
+    return {
+      form: mergedForm,
+      quickTikTokUrl: typeof parsed.quickTikTokUrl === 'string' ? parsed.quickTikTokUrl : '',
+      quickTikTokTitle: typeof parsed.quickTikTokTitle === 'string' ? parsed.quickTikTokTitle : '',
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePlaceDraft(key: string, payload: PlaceDraftPayload): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // Ignore quota or private-mode storage errors
+  }
+}
+
+function clearPlaceDraft(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatDraftSavedTime(ts: number): string {
+  try {
+    const d = new Date(ts);
+    const now = new Date();
+    const isSameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    return isSameDay
+      ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          day: '2-digit',
+          month: '2-digit',
+        });
+  } catch {
+    return '';
+  }
+}
 
 const INITIAL_FORM: PlaceFormState = {
   name: '',
@@ -170,9 +265,11 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
   const [quickTikTokTitle, setQuickTikTokTitle] = useState('');
   const [addingTikTok, setAddingTikTok] = useState(false);
 
-  // UX enhancements
+  // UX enhancements & local draft autosave
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [autoCoordsHint, setAutoCoordsHint] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const [draftLastSavedAt, setDraftLastSavedAt] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -186,6 +283,11 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingUrlsRef = useRef<string[]>([]);
+  const baselineFormRef = useRef<PlaceFormState>(INITIAL_FORM);
+  const baselineSnapshotRef = useRef<string>('');
+  const justSavedRef = useRef(false);
+
+  const draftStorageKey = getPlaceDraftKey(placeId);
 
   useEffect(() => {
     return () => {
@@ -197,6 +299,9 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     setLoading(true);
     setLoadError('');
     setAutoCoordsHint('');
+    setDraftRestoredAt(null);
+    setDraftLastSavedAt(null);
+    justSavedRef.current = false;
     try {
       const [areasData, categoriesData, tagsData] = await Promise.all([
         fetchAreas(),
@@ -207,9 +312,11 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
       setCategories(categoriesData);
       setTags(tagsData);
 
+      let baselineForm: PlaceFormState = INITIAL_FORM;
+
       if (placeId) {
         const detail = await fetchAdminPlaceDetail(placeId);
-        setForm({
+        baselineForm = {
           name: detail.name,
           slug: detail.slug,
           slugTouched: true,
@@ -227,11 +334,9 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           status: detail.status,
           category_ids: detail.category_ids,
           tag_ids: detail.tag_ids,
-        });
+        };
         setImages(detail.images);
         setVideos(detail.videos);
-        setQuickTikTokUrl('');
-        setQuickTikTokTitle('');
 
         // Restore flash success message after brand-new place creation redirect
         try {
@@ -247,23 +352,144 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           // Ignore storage read error
         }
       } else {
-        setForm(INITIAL_FORM);
         setImages([]);
         setVideos([]);
+        setShowAdvanced(false);
+      }
+
+      baselineFormRef.current = baselineForm;
+      const cleanBaselineSnapshot = serializeEditorSnapshot(baselineForm, '', '');
+      baselineSnapshotRef.current = cleanBaselineSnapshot;
+
+      const existingDraft = readPlaceDraft(draftStorageKey, baselineForm);
+      if (existingDraft) {
+        const draftSnapshot = serializeEditorSnapshot(
+          existingDraft.form,
+          existingDraft.quickTikTokUrl,
+          existingDraft.quickTikTokTitle
+        );
+        if (draftSnapshot !== cleanBaselineSnapshot) {
+          setForm(existingDraft.form);
+          setQuickTikTokUrl(existingDraft.quickTikTokUrl);
+          setQuickTikTokTitle(existingDraft.quickTikTokTitle);
+          setDraftRestoredAt(existingDraft.savedAt);
+          setDraftLastSavedAt(existingDraft.savedAt);
+        } else {
+          clearPlaceDraft(draftStorageKey);
+          setForm(baselineForm);
+          setQuickTikTokUrl('');
+          setQuickTikTokTitle('');
+        }
+      } else {
+        setForm(baselineForm);
         setQuickTikTokUrl('');
         setQuickTikTokTitle('');
-        setShowAdvanced(false);
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Không thể tải dữ liệu địa điểm.');
     } finally {
       setLoading(false);
     }
-  }, [placeId]);
+  }, [placeId, draftStorageKey]);
 
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  const currentSnapshot = useMemo(
+    () => serializeEditorSnapshot(form, quickTikTokUrl, quickTikTokTitle),
+    [form, quickTikTokUrl, quickTikTokTitle]
+  );
+
+  const hasFormChanges =
+    !loading &&
+    !loadError &&
+    Boolean(baselineSnapshotRef.current) &&
+    currentSnapshot !== baselineSnapshotRef.current;
+
+  const hasUnsavedChanges = hasFormChanges || (!loading && !loadError && pendingImages.length > 0);
+
+  // Auto-save form draft to localStorage while editing (survives F5, tab discard, accidental close)
+  useEffect(() => {
+    if (loading || loadError || !canEdit || !baselineSnapshotRef.current || justSavedRef.current) {
+      return;
+    }
+
+    if (!hasFormChanges) {
+      clearPlaceDraft(draftStorageKey);
+      setDraftLastSavedAt(null);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const savedAt = Date.now();
+      writePlaceDraft(draftStorageKey, {
+        form,
+        quickTikTokUrl,
+        quickTikTokTitle,
+        savedAt,
+      });
+      setDraftLastSavedAt(savedAt);
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    loading,
+    loadError,
+    canEdit,
+    hasFormChanges,
+    draftStorageKey,
+    form,
+    quickTikTokUrl,
+    quickTikTokTitle,
+  ]);
+
+  // Flush latest draft immediately on pagehide & warn before closing/reloading tab with unsaved work
+  useEffect(() => {
+    if (!hasUnsavedChanges || justSavedRef.current) return;
+
+    const handlePageHide = () => {
+      if (hasFormChanges && canEdit && !justSavedRef.current) {
+        writePlaceDraft(draftStorageKey, {
+          form,
+          quickTikTokUrl,
+          quickTikTokTitle,
+          savedAt: Date.now(),
+        });
+      }
+    };
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (justSavedRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [
+    hasUnsavedChanges,
+    hasFormChanges,
+    canEdit,
+    draftStorageKey,
+    form,
+    quickTikTokUrl,
+    quickTikTokTitle,
+  ]);
+
+  const handleDiscardDraft = () => {
+    clearPlaceDraft(draftStorageKey);
+    setForm(baselineFormRef.current);
+    setQuickTikTokUrl('');
+    setQuickTikTokTitle('');
+    setAutoCoordsHint('');
+    setDraftRestoredAt(null);
+    setDraftLastSavedAt(null);
+  };
 
   const handleNameChange = (value: string) => {
     setForm((prev) => ({
@@ -535,7 +761,13 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
         actorUserId: session?.user?.id ?? null,
       });
 
-      setForm((prev) => ({ ...prev, status: saved.status, slug: saved.slug, slugTouched: true }));
+      const savedFormState: PlaceFormState = {
+        ...form,
+        status: saved.status,
+        slug: saved.slug,
+        slugTouched: true,
+      };
+      setForm(savedFormState);
 
       const summaryNotes: string[] = [];
       let hadPartialError = '';
@@ -556,6 +788,8 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
       }
 
       // Attach quick TikTok link if provided
+      let remainingTikTokUrl = quickTikTokUrl;
+      let remainingTikTokTitle = quickTikTokTitle;
       if (pendingTikTok) {
         try {
           const savedVideo = await saveAdminVideo({
@@ -572,12 +806,25 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           setVideos((prev) => [...prev, savedVideo]);
           setQuickTikTokUrl('');
           setQuickTikTokTitle('');
+          remainingTikTokUrl = '';
+          remainingTikTokTitle = '';
           summaryNotes.push('gắn video TikTok');
         } catch (vidErr) {
           const vidMsg = vidErr instanceof Error ? vidErr.message : 'Lỗi lưu video';
           hadPartialError = hadPartialError ? `${hadPartialError}; ${vidMsg}` : vidMsg;
         }
       }
+
+      // Clear local draft & refresh clean baseline after successful save
+      clearPlaceDraft(draftStorageKey);
+      setDraftRestoredAt(null);
+      setDraftLastSavedAt(null);
+      baselineFormRef.current = savedFormState;
+      baselineSnapshotRef.current = serializeEditorSnapshot(
+        savedFormState,
+        remainingTikTokUrl,
+        remainingTikTokTitle
+      );
 
       const extras = summaryNotes.length > 0 ? ` (${summaryNotes.join(' + ')})` : '';
       const finalFeedback: { type: 'success' | 'error'; message: string } = hadPartialError
@@ -591,6 +838,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           };
 
       if (!placeId) {
+        justSavedRef.current = true;
         try {
           window.sessionStorage.setItem(FLASH_FEEDBACK_KEY, JSON.stringify(finalFeedback));
         } catch {
@@ -702,6 +950,44 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           </div>
         )}
       </div>
+
+      {draftRestoredAt && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs sm:text-sm text-amber-900"
+        >
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <History className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+            <span>
+              Đã tự động khôi phục bản nháp chưa lưu ({formatDraftSavedTime(draftRestoredAt)}).
+              {!isEditing && ' Nếu bạn từng chọn ảnh từ máy, hãy chọn lại ảnh trước khi xuất bản.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleDiscardDraft}
+            className="h-8 px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-100/70 text-amber-900 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Xóa nháp</span>
+          </button>
+        </div>
+      )}
+
+      {!draftRestoredAt && draftLastSavedAt && hasFormChanges && (
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 px-1">
+          <span>
+            Đã tự động lưu nháp trên trình duyệt lúc {formatDraftSavedTime(draftLastSavedAt)}
+          </span>
+          <button
+            type="button"
+            onClick={handleDiscardDraft}
+            className="text-slate-500 hover:text-red-600 font-medium underline underline-offset-2 transition-colors"
+          >
+            Xóa nháp
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div

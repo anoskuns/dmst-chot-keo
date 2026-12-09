@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
@@ -41,59 +42,97 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
   const [authError, setAuthError] = useState<string>('');
 
-  const loadAdminProfile = useCallback(async (nextSession: Session | null) => {
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setStatus('unconfigured');
-      setSession(null);
-      setAdminProfile(null);
-      return;
-    }
+  // Track currently authorized user & status across Supabase background auth events
+  // (e.g. tab-switch visibilitychange -> TOKEN_REFRESHED / SIGNED_IN) so we never
+  // unmount active Admin forms by flipping back to the fullscreen 'loading' gate.
+  const statusRef = useRef<AdminAuthStatus>(status);
+  const authorizedUserIdRef = useRef<string | null>(null);
+  const loadRequestIdRef = useRef(0);
 
-    if (!nextSession?.user) {
-      setSession(null);
-      setAdminProfile(null);
-      setStatus('unauthenticated');
-      return;
-    }
+  statusRef.current = status;
 
-    setSession(nextSession);
-    setStatus('loading');
-    setAuthError('');
-
-    try {
-      // Strictly fetch role from public.admin_profiles (never from user_metadata)
-      const { data, error } = await supabase
-        .from('admin_profiles')
-        .select('user_id, email, display_name, role, is_active, created_at, updated_at')
-        .eq('user_id', nextSession.user.id)
-        .maybeSingle();
-
-      if (error) {
+  const loadAdminProfile = useCallback(
+    async (nextSession: Session | null, options?: { silent?: boolean }) => {
+      const requestId = ++loadRequestIdRef.current;
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        authorizedUserIdRef.current = null;
+        setStatus('unconfigured');
+        setSession(null);
         setAdminProfile(null);
-        setAuthError(formatSupabaseError(error, 'Không thể xác minh quyền quản trị.'));
-        setStatus('unauthorized');
         return;
       }
 
-      if (
-        !data ||
-        !data.is_active ||
-        (data.role !== 'super_admin' && data.role !== 'editor' && data.role !== 'viewer')
-      ) {
-        setAdminProfile((data as AdminProfile | null) ?? null);
-        setStatus('unauthorized');
+      if (!nextSession?.user) {
+        authorizedUserIdRef.current = null;
+        setSession(null);
+        setAdminProfile(null);
+        setStatus('unauthenticated');
         return;
       }
 
-      setAdminProfile(data as AdminProfile);
-      setStatus('authorized');
-    } catch (err) {
-      setAdminProfile(null);
-      setAuthError(formatSupabaseError(err, 'Lỗi kết nối khi kiểm tra quyền truy cập.'));
-      setStatus('unauthorized');
-    }
-  }, []);
+      const isSameAuthorizedUser =
+        statusRef.current === 'authorized' &&
+        authorizedUserIdRef.current === nextSession.user.id;
+      const runSilently = Boolean(options?.silent) || isSameAuthorizedUser;
+
+      setSession(nextSession);
+      if (!runSilently) {
+        setStatus('loading');
+        setAuthError('');
+      }
+
+      try {
+        // Strictly fetch role from public.admin_profiles (never from user_metadata)
+        const { data, error } = await supabase
+          .from('admin_profiles')
+          .select('user_id, email, display_name, role, is_active, created_at, updated_at')
+          .eq('user_id', nextSession.user.id)
+          .maybeSingle();
+
+        if (requestId !== loadRequestIdRef.current) return;
+
+        if (error) {
+          if (isSameAuthorizedUser) {
+            // Keep existing authorized UI intact on transient background/network blips
+            return;
+          }
+          authorizedUserIdRef.current = null;
+          setAdminProfile(null);
+          setAuthError(formatSupabaseError(error, 'Không thể xác minh quyền quản trị.'));
+          setStatus('unauthorized');
+          return;
+        }
+
+        if (
+          !data ||
+          !data.is_active ||
+          (data.role !== 'super_admin' && data.role !== 'editor' && data.role !== 'viewer')
+        ) {
+          authorizedUserIdRef.current = null;
+          setAdminProfile((data as AdminProfile | null) ?? null);
+          setStatus('unauthorized');
+          return;
+        }
+
+        authorizedUserIdRef.current = nextSession.user.id;
+        setAdminProfile(data as AdminProfile);
+        setAuthError('');
+        setStatus('authorized');
+      } catch (err) {
+        if (requestId !== loadRequestIdRef.current) return;
+        if (isSameAuthorizedUser) {
+          // Do not unmount an active admin workspace due to a brief offline blip on tab return
+          return;
+        }
+        authorizedUserIdRef.current = null;
+        setAdminProfile(null);
+        setAuthError(formatSupabaseError(err, 'Lỗi kết nối khi kiểm tra quyền truy cập.'));
+        setStatus('unauthorized');
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const supabase = getSupabaseClient();
@@ -112,12 +151,32 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (!active) return;
-        setStatus('unauthenticated');
+        if (statusRef.current !== 'authorized') {
+          setStatus('unauthenticated');
+        }
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      void loadAdminProfile(nextSession ?? null);
+
+      if (event === 'SIGNED_OUT') {
+        void loadAdminProfile(null);
+        return;
+      }
+
+      // Supabase re-emits TOKEN_REFRESHED / SIGNED_IN when returning to a browser tab.
+      // Keep the updated session token without unmounting active admin forms.
+      const isSameAuthorizedUser =
+        Boolean(nextSession?.user?.id) &&
+        statusRef.current === 'authorized' &&
+        authorizedUserIdRef.current === nextSession?.user?.id;
+
+      if (event === 'TOKEN_REFRESHED' && isSameAuthorizedUser) {
+        setSession(nextSession);
+        return;
+      }
+
+      void loadAdminProfile(nextSession ?? null, { silent: isSameAuthorizedUser });
     });
 
     return () => {
@@ -159,6 +218,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     if (supabase) {
       await supabase.auth.signOut();
     }
+    authorizedUserIdRef.current = null;
     setSession(null);
     setAdminProfile(null);
     setAuthError('');
@@ -166,7 +226,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    await loadAdminProfile(session);
+    await loadAdminProfile(session, { silent: statusRef.current === 'authorized' });
   }, [loadAdminProfile, session]);
 
   const role: AdminRole | null =
