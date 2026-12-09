@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   CalendarDays,
@@ -6,14 +8,10 @@ import {
   Plus,
   ShieldCheck,
 } from 'lucide-react';
-import { BRAND_ASSETS } from '../constants/brandAssets';
+import { HOME_GALLERY_IMAGES } from '../constants/brandAssets';
 import { ModeSwitcher } from './ModeSwitcher';
 
-/**
- * HERO_IMAGE: Nếu muốn thay ảnh chụp nhóm thật, điền URL ảnh tại đây.
- * Khi để trống, trang chủ sẽ hiển thị bộ minh họa chính thức của Chốt Kèo.
- */
-export const HERO_IMAGE = '';
+const SLIDE_INTERVAL_MS = 4200;
 
 interface HomeViewProps {
   onCreateRoom: () => void;
@@ -26,6 +24,28 @@ export function HomeView({
   onJoinRoom,
   onSwitchToSolo,
 }: HomeViewProps) {
+  const prefersReducedMotion = useReducedMotion();
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  // Auto-advance the ambient Gallery Art frame smoothly without user interaction
+  useEffect(() => {
+    if (prefersReducedMotion || HOME_GALLERY_IMAGES.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % HOME_GALLERY_IMAGES.length);
+    }, SLIDE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [prefersReducedMotion]);
+
+  // Preload the next artwork in the sequence for zero-flash transitions
+  useEffect(() => {
+    if (HOME_GALLERY_IMAGES.length <= 1) return;
+    const nextIdx = (activeIndex + 1) % HOME_GALLERY_IMAGES.length;
+    const img = new Image();
+    img.src = HOME_GALLERY_IMAGES[nextIdx].src;
+  }, [activeIndex]);
+
+  const currentArt = HOME_GALLERY_IMAGES[activeIndex];
+
   return (
     <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-16 sm:pt-10 sm:pb-24 space-y-16 sm:space-y-20">
       {/* Mode Switcher (Strictly inside main page, never in TopBar) */}
@@ -72,32 +92,29 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Right Column: Clean Editorial Brand Showcase using Official Assets */}
-        <div className="lg:col-span-6 flex">
-          <div className="relative w-full aspect-[4/3] lg:aspect-auto lg:min-h-[420px] rounded-[28px] overflow-hidden border border-slate-200 bg-emerald-50/55 flex items-center justify-center p-6 sm:p-8">
-            {HERO_IMAGE ? (
-              <img
-                src={HERO_IMAGE}
-                alt="Nhóm bạn vui chơi và gặp gỡ cùng Chốt Kèo"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
+        {/* Right Column: Pure Ambient Gallery Art Showcase (Non-interactive, Zero Text) */}
+        <div className="lg:col-span-6 flex min-w-0">
+          <div
+            aria-hidden="true"
+            className="relative w-full aspect-[16/10] lg:aspect-auto lg:min-h-[420px] rounded-[28px] overflow-hidden border border-slate-200/90 bg-slate-900 shadow-sm pointer-events-none select-none"
+          >
+            <AnimatePresence initial={false} mode="sync">
+              <motion.img
+                key={activeIndex}
+                src={currentArt.src}
+                alt={currentArt.alt}
+                draggable={false}
+                decoding="async"
+                initial={prefersReducedMotion ? { opacity: 1, x: 0 } : { x: '100%', scale: 1.04 }}
+                animate={{ x: '0%', scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { x: '-100%', scale: 0.98 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0.01 : 0.85,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="absolute inset-0 w-full h-full object-cover"
               />
-            ) : (
-              <div className="relative w-full h-full flex items-center justify-center gap-2 sm:gap-4 min-w-0">
-                <img
-                  src={BRAND_ASSETS.mascotHero}
-                  alt="Nhân vật Chốt Kèo sẵn sàng lên kèo cùng nhóm bạn"
-                  referrerPolicy="no-referrer"
-                  className="max-w-[58%] h-56 sm:h-80 lg:h-[340px] w-auto object-contain drop-shadow-sm select-none"
-                />
-                <img
-                  src={BRAND_ASSETS.phoneVote}
-                  alt="Bình chọn và chốt lịch trực quan trên điện thoại"
-                  referrerPolicy="no-referrer"
-                  className="max-w-[44%] h-40 sm:h-56 lg:h-64 w-auto object-contain drop-shadow-sm select-none -ml-4 sm:-ml-4 mt-8"
-                />
-              </div>
-            )}
+            </AnimatePresence>
           </div>
         </div>
       </section>
