@@ -3,12 +3,22 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import resolveTikTokHandler from './api/resolve-tiktok.ts';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      // Local dev server middleware mirroring Vercel's /api/resolve-tiktok endpoint
+      {
+        name: 'local-api-resolve-tiktok',
+        configureServer(server) {
+          server.middlewares.use('/api/resolve-tiktok', (req, res) => {
+            void resolveTikTokHandler(req, res);
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

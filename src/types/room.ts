@@ -7,7 +7,7 @@ export const DEFAULT_ACTIVITIES: ActivityType[] = [
   'Dã ngoại/khác',
 ];
 
-export type TimePeriodId = 'sang' | 'trua' | 'chieu' | 'toi';
+export type TimePeriodId = 'sang' | 'trua' | 'chieu' | 'toi' | 'allday' | (string & {});
 
 export type AppMode = 'group' | 'solo';
 
@@ -278,6 +278,9 @@ export interface TripPlannerData {
   /** Inherited shared group ceiling per person (NEVER individual private budgets) */
   inheritedPerPersonBudgetVnd: number | null;
   inheritedBudgetLabel: string | null;
+  /** Aggregated sum of submitted member budgets (floored to 50k; never exposes individual values) */
+  inheritedGroupTotalVnd?: number | null;
+  inheritedBudgetSubmittedCount?: number | null;
   isFinalized: boolean;
   finalizedAt?: string;
   finalizedBy?: string;
@@ -313,6 +316,10 @@ export interface RoomData {
   /** Toggled room modules; at least one must remain enabled */
   features: RoomFeatures;
   days: RoomDay[];
+  /** Whether the room votes on specific intra-day time slots (true) or whole days only (false). Undefined defaults to true (legacy 4 periods). */
+  useTimeSlots?: boolean;
+  /** Custom or subset intra-day time periods configured by host at room creation. */
+  timeSlots?: TimePeriod[];
   places: PlaceOption[];
   members: MemberRecord[];
   isLocked: boolean;

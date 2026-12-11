@@ -1,5 +1,14 @@
 import { FormEvent, useMemo, useState } from 'react';
-import { Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  Copy,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   ExpenseCategoryId,
   MemberRecord,
@@ -7,8 +16,17 @@ import {
   TripExpenseItem,
   TripPlannerData,
 } from '../../types/room';
-import { formatVnd, parseVndInput } from '../../utils/calculations';
-import { EXPENSE_CATEGORIES } from '../../utils/tripPlanner';
+import {
+  calculateBudgetSummary,
+  copyToClipboard,
+  formatVnd,
+  parseVndInput,
+} from '../../utils/calculations';
+import {
+  buildSettlementShareText,
+  calculateExpenseSettlements,
+  EXPENSE_CATEGORIES,
+} from '../../utils/tripPlanner';
 
 interface ExpensesTabProps {
   room: RoomData;
@@ -37,14 +55,38 @@ export function ExpensesTab({
   const [editingExpense, setEditingExpense] = useState<TripExpenseItem | null>(null);
   const [editEstRaw, setEditEstRaw] = useState('');
   const [editActRaw, setEditActRaw] = useState('');
+  const [copiedSplit, setCopiedSplit] = useState(false);
+
+  const liveBudget = useMemo(() => calculateBudgetSummary(room), [room]);
 
   const totals = useMemo(() => {
     const estimated = planner.expenses.reduce((s, e) => s + (e.estimatedVnd || 0), 0);
     const actual = planner.expenses.reduce((s, e) => s + (e.actualVnd || 0), 0);
-    const inheritedGroupTotal =
-      planner.inheritedPerPersonBudgetVnd !== null
-        ? planner.inheritedPerPersonBudgetVnd * memberCount
+
+    // Group fund = sum of submitted member budgets (privacy-preserving aggregate, never exposing individual numbers)
+    const groupFundTotal =
+      liveBudget.submittedCount > 0 && liveBudget.groupTotalVnd !== null
+        ? liveBudget.groupTotalVnd
+        : typeof planner.inheritedGroupTotalVnd === 'number'
+          ? planner.inheritedGroupTotalVnd
+          : planner.inheritedPerPersonBudgetVnd !== null
+            ? planner.inheritedPerPersonBudgetVnd * memberCount
+            : null;
+
+    const budgetContributors =
+      liveBudget.submittedCount > 0
+        ? liveBudget.submittedCount
+        : planner.inheritedBudgetSubmittedCount ?? memberCount;
+
+    const avgPerPersonBudget =
+      groupFundTotal !== null && budgetContributors > 0
+        ? Math.round(groupFundTotal / budgetContributors)
         : null;
+
+    const safePerPersonCeiling =
+      liveBudget.submittedCount > 0 && liveBudget.sharedCeilingVnd !== null
+        ? liveBudget.sharedCeilingVnd
+        : planner.inheritedPerPersonBudgetVnd;
 
     const byCategory = EXPENSE_CATEGORIES.map((cat) => {
       const list = planner.expenses.filter((e) => e.category === cat.id);
@@ -62,10 +104,40 @@ export function ExpensesTab({
       estimatedPerPerson: Math.round(estimated / memberCount),
       actualPerPerson: Math.round(actual / memberCount),
       diffActualVsEstimated: actual - estimated,
-      inheritedGroupTotal,
+      groupFundTotal,
+      budgetContributors,
+      avgPerPersonBudget,
+      safePerPersonCeiling,
       byCategory,
     };
-  }, [planner.expenses, planner.inheritedPerPersonBudgetVnd, memberCount]);
+  }, [
+    planner.expenses,
+    planner.inheritedGroupTotalVnd,
+    planner.inheritedBudgetSubmittedCount,
+    planner.inheritedPerPersonBudgetVnd,
+    liveBudget.submittedCount,
+    liveBudget.groupTotalVnd,
+    liveBudget.sharedCeilingVnd,
+    memberCount,
+  ]);
+
+  const settlement = useMemo(
+    () =>
+      calculateExpenseSettlements(
+        planner.expenses,
+        room.members.map((m) => m.nickname)
+      ),
+    [planner.expenses, room.members]
+  );
+
+  const handleCopySettlement = async () => {
+    const text = buildSettlementShareText(planner.tripTitle, settlement);
+    const res = await copyToClipboard(text);
+    if (res.ok) {
+      setCopiedSplit(true);
+      window.setTimeout(() => setCopiedSplit(false), 2400);
+    }
+  };
 
   const handleAddExpense = (e: FormEvent) => {
     e.preventDefault();
@@ -113,9 +185,9 @@ export function ExpensesTab({
     }));
   };
 
-  const overInheritedBudget =
-    totals.inheritedGroupTotal !== null &&
-    Math.max(totals.estimated, totals.actual) > totals.inheritedGroupTotal;
+  const overGroupFund =
+    totals.groupFundTotal !== null &&
+    Math.max(totals.estimated, totals.actual) > totals.groupFundTotal;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
@@ -129,7 +201,7 @@ export function ExpensesTab({
             <p className="text-xs text-slate-500 mt-0.5 inline-flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <span>
-                Chỉ kế thừa ngưỡng ngân sách chung · Mức chi tối đa từng người luôn ẩn.
+                Tổng quỹ cộng gộp ẩn danh từ ngân sách nhóm · Không lộ mức chi riêng từng người.
               </span>
             </p>
           </div>
@@ -149,15 +221,22 @@ export function ExpensesTab({
         {/* Unified 4-Metric Row separated by hairlines (No nested cards) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 border-t border-slate-100 pt-4">
           <div className="py-2 lg:py-0 lg:pr-5">
-            <p className="text-xs text-slate-500">Ngân sách nhóm</p>
+            <p className="text-xs text-slate-500">Tổng quỹ dự kiến</p>
             <p className="text-lg sm:text-xl font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
-              {totals.inheritedGroupTotal !== null
-                ? formatVnd(totals.inheritedGroupTotal)
+              {totals.groupFundTotal !== null
+                ? formatVnd(totals.groupFundTotal)
                 : 'Chưa đặt'}
             </p>
-            <p className="text-[11px] font-mono text-slate-400 tabular-nums">
-              {planner.inheritedBudgetLabel || `${memberCount} thành viên`}
+            <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+              {totals.avgPerPersonBudget !== null
+                ? `TB ~${formatVnd(totals.avgPerPersonBudget)}/người (${totals.budgetContributors}/${memberCount} nhập)`
+                : `${memberCount} thành viên`}
             </p>
+            {totals.safePerPersonCeiling !== null && totals.safePerPersonCeiling > 0 && (
+              <p className="text-[10px] font-mono text-emerald-700 tabular-nums mt-0.5">
+                Ngưỡng an toàn: {formatVnd(totals.safePerPersonCeiling)}/người
+              </p>
+            )}
           </div>
 
           <div className="py-2 lg:py-0 lg:px-5">
@@ -199,13 +278,13 @@ export function ExpensesTab({
             </p>
             <p
               className={`text-[11px] font-semibold ${
-                overInheritedBudget ? 'text-rose-700' : 'text-emerald-700'
+                overGroupFund ? 'text-rose-700' : 'text-emerald-700'
               }`}
             >
-              {overInheritedBudget
-                ? 'Vượt ngưỡng nhóm'
-                : totals.inheritedGroupTotal !== null
-                  ? 'Trong ngưỡng nhóm'
+              {overGroupFund
+                ? 'Vượt tổng quỹ nhóm'
+                : totals.groupFundTotal !== null
+                  ? 'Trong tổng quỹ nhóm'
                   : 'Đang theo dõi'}
             </p>
           </div>
@@ -395,6 +474,104 @@ export function ExpensesTab({
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Automatic Bill Split / Settlement ("Ai chuyển cho ai") */}
+      {totals.actual > 0 && (
+        <div className="p-5 sm:p-6 border-t border-slate-100 bg-slate-50/50 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <h4 className="text-sm sm:text-base font-extrabold text-slate-900">
+                Chia tiền tự động (Ai chuyển cho ai)
+              </h4>
+              <p className="text-xs text-slate-500">
+                Chia đều {formatVnd(settlement.totalTrackedActualVnd)} cho {settlement.balances.length}{' '}
+                người ({formatVnd(settlement.sharePerPersonVnd)}/người) dựa trên cột Người chi.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopySettlement()}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap transition-colors"
+            >
+              {copiedSplit ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedSplit ? 'Đã sao chép' : 'Sao chép bảng chia tiền'}</span>
+            </button>
+          </div>
+
+          {settlement.unassignedActualVnd > 0 && (
+            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+              Có {formatVnd(settlement.unassignedActualVnd)} thực tế đã chi chưa chọn Người ứng — hãy
+              cập nhật Người chi để tính bù trừ đầy đủ.
+            </p>
+          )}
+
+          {/* Member Balances */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {settlement.balances.map((b) => (
+              <div
+                key={b.name}
+                className="rounded-xl bg-white border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">{b.name}</p>
+                  <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    Đã ứng: {formatVnd(b.paidVnd)}
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-mono font-bold tabular-nums whitespace-nowrap ${
+                    b.netVnd > 500
+                      ? 'text-emerald-700'
+                      : b.netVnd < -500
+                        ? 'text-rose-700'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {b.netVnd > 500
+                    ? `+${formatVnd(b.netVnd)}`
+                    : b.netVnd < -500
+                      ? `-${formatVnd(Math.abs(b.netVnd))}`
+                      : 'Đủ phần'}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Minimal Transfer Instructions */}
+          {settlement.transfers.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">Đề xuất chuyển khoản gọn nhất:</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {settlement.transfers.map((t, idx) => (
+                  <div
+                    key={`${t.from}-${t.to}-${idx}`}
+                    className="rounded-xl bg-white border border-orange-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 min-w-0">
+                      <span className="truncate">{t.from}</span>
+                      <ArrowRight className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                      <span className="truncate">{t.to}</span>
+                    </span>
+                    <span className="font-mono font-extrabold text-orange-700 tabular-nums whitespace-nowrap">
+                      {formatVnd(t.amountVnd)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            settlement.totalTrackedActualVnd > 0 && (
+              <p className="text-xs font-semibold text-emerald-700">
+                Mọi người đã chi cân bằng, không cần chuyển khoản thêm.
+              </p>
+            )
+          )}
         </div>
       )}
 

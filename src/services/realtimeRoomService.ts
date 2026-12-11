@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -55,10 +56,10 @@ function sanitizeSlots(slots: string[] | undefined): string[] {
   for (const raw of slots) {
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 32 || seen.has(trimmed)) continue;
+    if (!trimmed || trimmed.length > 64 || seen.has(trimmed)) continue;
     seen.add(trimmed);
     cleaned.push(trimmed);
-    if (cleaned.length >= 60) break;
+    if (cleaned.length >= 350) break;
   }
   return cleaned;
 }
@@ -297,6 +298,38 @@ export async function deleteRealtimeRoomVote(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Host-only action to remove a participant and clean up all of their votes
+ * so Heatmap, Budget, and Place rankings recalculate immediately.
+ */
+export async function kickRealtimeRoomMember(params: {
+  roomCode: string;
+  targetUid: string;
+}): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const safeTargetUid = sanitizeDocId(params.targetUid);
+  const memberPath = `rooms/${code}/members/${safeTargetUid}`;
+
+  try {
+    await deleteDoc(doc(db, 'rooms', code, 'members', safeTargetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, memberPath);
+  }
+
+  try {
+    const votesQuery = query(
+      collection(db, 'rooms', code, 'votes'),
+      where('uid', '==', safeTargetUid)
+    );
+    const votesSnap = await getDocs(votesQuery);
+    await Promise.all(votesSnap.docs.map((voteDoc) => deleteDoc(voteDoc.ref)));
+  } catch (err) {
+    // Non-fatal if user had no votes or cleanup partially failed
+    console.warn('Could not clean up all votes for kicked member:', err);
   }
 }
 

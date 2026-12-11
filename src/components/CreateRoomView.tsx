@@ -1,17 +1,20 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Calendar,
   CalendarDays,
   Check,
+  CheckSquare,
   Copy,
   Heart,
+  ListChecks,
   Loader2,
   Map as MapIcon,
   RotateCcw,
   Share2,
   ShieldCheck,
   Sparkles,
+  Wallet,
+  X,
 } from 'lucide-react';
 import { AREA_PRESETS, DEFAULT_ROOM_FEATURES, getMatchedPlaceCount } from '../data/demoData';
 import { useAuth } from '../contexts/AuthContext';
@@ -20,26 +23,38 @@ import {
   PublicCatalogData,
   selectCatalogPlacesForRoom,
 } from '../services/publicCatalogService';
-import { ActivityType, DEFAULT_ACTIVITIES, RoomData, RoomFeatures, RoomPriceTier } from '../types/room';
+import {
+  ActivityType,
+  DEFAULT_ACTIVITIES,
+  RoomData,
+  RoomFeatures,
+  RoomPriceTier,
+  TimePeriod,
+} from '../types/room';
 import {
   buildInviteLink,
-  buildRoomDays,
   copyToClipboard,
   formatRoomActivities,
   shareInviteLink,
+  TIME_PERIODS,
 } from '../utils/calculations';
+import { ScheduleSetupPicker } from './ScheduleSetupPicker';
+
+function getDefaultUpcomingDateIsos(count = 3): string[] {
+  const base = new Date();
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const dt = new Date(base);
+    dt.setDate(base.getDate() + i);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    out.push(`${y}-${m}-${d}`);
+  }
+  return out;
+}
 
 type PriceTierOption = RoomPriceTier;
-
-const PRICE_TIERS: Array<{ value: PriceTierOption; label: string }> = [
-  { value: 'all', label: 'Tất cả' },
-  { value: 'under_50k', label: 'Dưới 50k' },
-  { value: '50k_150k', label: '50k – 150k' },
-  { value: '150k_300k', label: '150k – 300k' },
-  { value: '300k_500k', label: '300k – 500k' },
-  { value: 'over_500k', label: 'Trên 500k' },
-  { value: 'custom', label: 'Tự nhập tối đa' },
-];
 
 interface CreateRoomViewProps {
   onCreateRoomSubmit: (params: {
@@ -49,8 +64,9 @@ interface CreateRoomViewProps {
     tags?: string[];
     priceTier: PriceTierOption;
     maxPriceVnd?: number | null;
-    startDateIso: string;
-    numDays: number;
+    selectedDates: string[];
+    useTimeSlots: boolean;
+    timeSlots: TimePeriod[];
     features: RoomFeatures;
     enableTripPlanner: boolean;
     hostNickname: string;
@@ -83,16 +99,14 @@ export function CreateRoomView({
   const [title, setTitle] = useState('');
   const [area, setArea] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống']);
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [priceTier, setPriceTier] = useState<PriceTierOption>('all');
-  const [customMaxPriceK, setCustomMaxPriceK] = useState('200');
   const [activityNotice, setActivityNotice] = useState('');
   const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES });
   const [featureNotice, setFeatureNotice] = useState('');
-  const [startDateIso, setStartDateIso] = useState('2026-12-04');
-  const [numDays, setNumDays] = useState(3);
-  const [enableTripPlanner, setEnableTripPlanner] = useState(true);
-  const [plannerTouched, setPlannerTouched] = useState(false);
+  const [selectedDates, setSelectedDates] = useState<string[]>(() => getDefaultUpcomingDateIsos(3));
+  const [useTimeSlots, setUseTimeSlots] = useState(true);
+  const [timeSlots, setTimeSlots] = useState<TimePeriod[]>(() => [...TIME_PERIODS]);
+  const [enableTripPlanner, setEnableTripPlanner] = useState(false);
+  const [showTripPlannerIntro, setShowTripPlannerIntro] = useState(false);
   const [hostNickname, setHostNickname] = useState(
     () => profile?.displayName || user?.displayName || ''
   );
@@ -132,30 +146,12 @@ export function CreateRoomView({
     [catalog]
   );
 
-  const tagOptions = useMemo(() => catalog?.tags ?? [], [catalog]);
-
-  const parsedCustomMaxPriceVnd = useMemo(() => {
-    if (priceTier !== 'custom') return null;
-    const num = Number(customMaxPriceK.trim().replace(/,/g, '.'));
-    if (!Number.isFinite(num) || num <= 0) return null;
-    return Math.round(num * 1000);
-  }, [priceTier, customMaxPriceK]);
-
-  const previewDays = useMemo(() => buildRoomDays(startDateIso, numDays), [startDateIso, numDays]);
   const matchedPlaceCount = useMemo(() => {
     const liveCount = catalog
-      ? selectCatalogPlacesForRoom(
-          catalog.places,
-          area,
-          activities,
-          60,
-          priceTier,
-          selectedTags,
-          parsedCustomMaxPriceVnd
-        ).length
+      ? selectCatalogPlacesForRoom(catalog.places, area, activities, 60, 'all', [], null).length
       : 0;
     return liveCount > 0 ? liveCount : getMatchedPlaceCount(activities);
-  }, [catalog, area, activities, priceTier, selectedTags, parsedCustomMaxPriceVnd]);
+  }, [catalog, area, activities]);
 
   const activeFeatureCount =
     Number(features.time) +
@@ -167,7 +163,7 @@ export function CreateRoomView({
     features.time &&
     features.budget &&
     features.places &&
-    enableTripPlanner === (numDays >= 2);
+    !enableTripPlanner;
 
   const handleToggleActivity = (item: ActivityType) => {
     setActivityNotice('');
@@ -183,17 +179,14 @@ export function CreateRoomView({
     });
   };
 
-  const handleToggleTag = (tagName: string) => {
-    setSelectedTags((prev) =>
-      prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
-    );
-  };
-
   const handleToggleFeatureCard = (key: FeatureCardKey) => {
     setFeatureNotice('');
     if (key === 'tripPlanner') {
-      setPlannerTouched(true);
-      setEnableTripPlanner((prev) => !prev);
+      if (enableTripPlanner) {
+        setEnableTripPlanner(false);
+      } else {
+        setShowTripPlannerIntro(true);
+      }
       return;
     }
 
@@ -209,9 +202,15 @@ export function CreateRoomView({
 
   const handleResetDefaultFeatures = () => {
     setFeatures({ ...DEFAULT_ROOM_FEATURES });
-    setEnableTripPlanner(numDays >= 2);
-    setPlannerTouched(false);
+    setEnableTripPlanner(false);
     setFeatureNotice('');
+  };
+
+  const handleDatesChange = (nextDates: string[]) => {
+    setSelectedDates(nextDates);
+    if (errors.selectedDates && nextDates.length > 0) {
+      setErrors((prev) => ({ ...prev, selectedDates: '' }));
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -220,8 +219,8 @@ export function CreateRoomView({
 
     if (!title.trim()) nextErrors.title = 'Nhập tên kèo.';
     if (!area.trim()) nextErrors.area = 'Nhập khu vực.';
-    if ((features.time || enableTripPlanner) && !startDateIso) {
-      nextErrors.startDateIso = 'Chọn ngày bắt đầu.';
+    if ((features.time || enableTripPlanner) && selectedDates.length === 0) {
+      nextErrors.selectedDates = 'Chọn ít nhất 1 ngày dự kiến trên lịch.';
     }
     if (!hostNickname.trim()) nextErrors.hostNickname = 'Nhập biệt danh của bạn.';
     else if (hostNickname.trim().length > 24) nextErrors.hostNickname = 'Tối đa 24 ký tự.';
@@ -236,15 +235,18 @@ export function CreateRoomView({
     setIsCreating(true);
 
     try {
+      const safeDates =
+        selectedDates.length > 0 ? selectedDates : getDefaultUpcomingDateIsos(1);
       const room = await onCreateRoomSubmit({
         title: title.trim(),
         area: area.trim(),
         activities,
-        tags: selectedTags,
-        priceTier,
-        maxPriceVnd: parsedCustomMaxPriceVnd,
-        startDateIso,
-        numDays,
+        tags: [],
+        priceTier: 'all',
+        maxPriceVnd: null,
+        selectedDates: safeDates,
+        useTimeSlots,
+        timeSlots: useTimeSlots && timeSlots.length > 0 ? timeSlots : [...TIME_PERIODS],
         features,
         enableTripPlanner,
         hostNickname: hostNickname.trim(),
@@ -382,7 +384,7 @@ export function CreateRoomView({
   }
 
   return (
-    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       <form
         onSubmit={handleSubmit}
         noValidate
@@ -397,9 +399,10 @@ export function CreateRoomView({
               setArea('Đà Lạt');
               setActivities(['Ăn uống', 'Cà phê']);
               setFeatures({ ...DEFAULT_ROOM_FEATURES });
-              setNumDays(3);
-              setEnableTripPlanner(true);
-              setPlannerTouched(false);
+              setSelectedDates(getDefaultUpcomingDateIsos(3));
+              setUseTimeSlots(true);
+              setTimeSlots([...TIME_PERIODS]);
+              setEnableTripPlanner(false);
               setHostNickname(profile?.displayName || user?.displayName || 'Khánh');
               setErrors({});
               setActivityNotice('');
@@ -526,95 +529,6 @@ export function CreateRoomView({
           )}
         </div>
 
-        {/* Dynamic Tags from Admin CMS */}
-        {features.places && tagOptions.length > 0 && (
-          <div className="space-y-2">
-            <span className="block text-sm font-semibold text-slate-900">
-              Tags nổi bật <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {tagOptions.map((tag) => {
-                const active = selectedTags.includes(tag.name);
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleToggleTag(tag.name)}
-                    className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
-                      active
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
-                    }`}
-                  >
-                    #{tag.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Expanded Price Range Filter + Custom Max (in "k") */}
-        {features.places && (
-          <div className="space-y-2.5">
-            <span className="block text-sm font-semibold text-slate-900">
-              Mức giá dự kiến <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
-            </span>
-            <div className="flex flex-wrap gap-2">
-              {PRICE_TIERS.map((tier) => {
-                const active = priceTier === tier.value;
-                return (
-                  <button
-                    key={tier.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setPriceTier(tier.value)}
-                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all whitespace-nowrap ${
-                      active
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    {tier.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {priceTier === 'custom' && (
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <label
-                  htmlFor="room-custom-max-price"
-                  className="text-xs font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Tối đa mỗi người:
-                </label>
-                <div className="relative w-full sm:w-44">
-                  <input
-                    id="room-custom-max-price"
-                    type="number"
-                    min={10}
-                    step={10}
-                    value={customMaxPriceK}
-                    onChange={(e) => setCustomMaxPriceK(e.target.value)}
-                    placeholder="200"
-                    className="w-full h-10 pl-3 pr-14 rounded-lg border border-slate-300 bg-white font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                  />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400 pointer-events-none">
-                    .000 ₫
-                  </span>
-                </div>
-                {parsedCustomMaxPriceVnd && (
-                  <span className="text-xs font-mono text-slate-600 tabular-nums">
-                    ≤ {parsedCustomMaxPriceVnd.toLocaleString('vi-VN')} ₫/người
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Unified Features Group: Heatmap + Budget + Places + Trip Planner (2×2 Grid) */}
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-3">
@@ -683,58 +597,18 @@ export function CreateRoomView({
             </p>
           )}
 
-          {/* Contextual Date & Duration Controls when Time Heatmap or Trip Planner is enabled */}
+          {/* Contextual Visual Calendar + Time Slot Picker when Time Heatmap or Trip Planner is enabled */}
           {(features.time || enableTripPlanner) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200">
-              <div className="space-y-1">
-                <label htmlFor="start-date" className="block text-xs font-semibold text-slate-700">
-                  Ngày bắt đầu
-                </label>
-                <input
-                  id="start-date"
-                  type="date"
-                  value={startDateIso}
-                  onChange={(e) => {
-                    setStartDateIso(e.target.value);
-                    if (errors.startDateIso) setErrors((prev) => ({ ...prev, startDateIso: '' }));
-                  }}
-                  className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 font-mono tabular-nums"
-                />
-                {errors.startDateIso && (
-                  <p className="text-xs font-medium text-rose-600" role="alert">
-                    {errors.startDateIso}
-                  </p>
-                )}
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="num-days" className="block text-xs font-semibold text-slate-700">
-                  Thời lượng dự kiến
-                </label>
-                <select
-                  id="num-days"
-                  value={numDays}
-                  onChange={(e) => {
-                    const nextDays = Number(e.target.value);
-                    setNumDays(nextDays);
-                    if (!plannerTouched) {
-                      setEnableTripPlanner(nextDays >= 2);
-                    }
-                  }}
-                  className="w-full min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
-                >
-                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-                    <option key={n} value={n}>
-                      {n === 1 ? '1 ngày (trong ngày)' : `${n} ngày ${n - 1} đêm`}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-500">
-                <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">
-                  {previewDays.map((d) => `${d.shortWeekday} ${d.shortDate}`).join(' · ')}
-                </span>
-              </div>
+            <div className="pt-3 border-t border-slate-200">
+              <ScheduleSetupPicker
+                selectedDates={selectedDates}
+                onChangeDates={handleDatesChange}
+                useTimeSlots={useTimeSlots}
+                onChangeUseTimeSlots={setUseTimeSlots}
+                timeSlots={timeSlots}
+                onChangeTimeSlots={setTimeSlots}
+                error={errors.selectedDates}
+              />
             </div>
           )}
         </div>
@@ -800,6 +674,101 @@ export function CreateRoomView({
           </button>
         </div>
       </form>
+
+      {/* Trip Planner Intro Pop-up (Shown when host opts to enable Trip Planner) */}
+      {showTripPlannerIntro && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowTripPlannerIntro(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="trip-planner-intro-title"
+            className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+                  <MapIcon className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="trip-planner-intro-title"
+                    className="text-lg font-extrabold text-slate-900 font-display"
+                  >
+                    Trip Planner là gì?
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Không gian lập kế hoạch sau khi cả nhóm chốt kèo
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTripPlannerIntro(false)}
+                aria-label="Đóng"
+                className="w-8 h-8 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 inline-flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-sm text-slate-700">
+              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
+                <CalendarDays className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm leading-snug">
+                  <strong className="text-slate-900">Lịch trình theo ngày:</strong> sắp xếp các
+                  quán đã bình chọn theo buổi Sáng / Trưa / Chiều / Tối.
+                </p>
+              </div>
+              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
+                <Wallet className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm leading-snug">
+                  <strong className="text-slate-900">Quỹ nhóm & tự chia tiền:</strong> gom quỹ
+                  chung từ ngân sách nhóm, ghi chi tiêu và tự tính ai chuyển cho ai.
+                </p>
+              </div>
+              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
+                <CheckSquare className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm leading-snug">
+                  <strong className="text-slate-900">Checklist đồ đạc:</strong> danh sách đồ cá
+                  nhân & đồ chung để không ai quên mang theo.
+                </p>
+              </div>
+              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
+                <ListChecks className="w-4 h-4 text-violet-600 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm leading-snug">
+                  <strong className="text-slate-900">Phân công việc & xuất PDF:</strong> giao việc
+                  đặt bàn, đặt xe và xuất bản tóm tắt lịch trình gửi nhóm.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowTripPlannerIntro(false)}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors"
+              >
+                Để sau
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEnableTripPlanner(true);
+                  setShowTripPlannerIntro(false);
+                }}
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Check className="w-4 h-4" />
+                <span>Bật Trip Planner</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

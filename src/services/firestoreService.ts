@@ -473,6 +473,12 @@ function sanitizeTripPlannerForFirestore(
     inheritedBudgetLabel: tp.inheritedBudgetLabel
       ? clampString(tp.inheritedBudgetLabel, 100)
       : null,
+    inheritedGroupTotalVnd:
+      typeof tp.inheritedGroupTotalVnd === 'number' ? tp.inheritedGroupTotalVnd : null,
+    inheritedBudgetSubmittedCount:
+      typeof tp.inheritedBudgetSubmittedCount === 'number'
+        ? Math.max(0, Math.min(25, Math.round(tp.inheritedBudgetSubmittedCount)))
+        : null,
     isFinalized: Boolean(tp.isFinalized),
     placePool: (tp.placePool || []).slice(0, 40),
     itinerary: (tp.itinerary || []).slice(0, 120),
@@ -514,6 +520,8 @@ function hydrateSharedRoomDoc(d: Record<string, unknown>, fallbackCode: string):
     enableTripPlanner: Boolean(d.enableTripPlanner),
     features: (d.features as RoomData['features']) || { time: true, budget: true, places: true },
     days: Array.isArray(d.days) ? (d.days as RoomData['days']) : [],
+    useTimeSlots: typeof d.useTimeSlots === 'boolean' ? d.useTimeSlots : undefined,
+    timeSlots: Array.isArray(d.timeSlots) ? (d.timeSlots as RoomData['timeSlots']) : undefined,
     places: Array.isArray(d.places) ? (d.places as RoomData['places']) : [],
     members: Array.isArray(d.members) ? (d.members as RoomData['members']) : [],
     isLocked: Boolean(d.isLocked),
@@ -602,14 +610,19 @@ export async function saveSharedRoomToFirestore(
             area: clampString(room.area, 120, 'TP.HCM'),
             categories: (room.activities || [room.activity]).slice(0, 15),
           };
-      const safeDays = JSON.parse(JSON.stringify(room.days.slice(0, 14))) as RoomData['days'];
+      const safeDays = JSON.parse(JSON.stringify(room.days.slice(0, 35))) as RoomData['days'];
+      const safeUseTimeSlots = typeof room.useTimeSlots === 'boolean' ? room.useTimeSlots : true;
+      const safeTimeSlots =
+        Array.isArray(room.timeSlots) && room.timeSlots.length > 0
+          ? (JSON.parse(JSON.stringify(room.timeSlots.slice(0, 12))) as RoomData['timeSlots'])
+          : undefined;
       const safeFeatures = {
         time: Boolean(room.features?.time),
         budget: Boolean(room.features?.budget),
         places: Boolean(room.features?.places),
       };
 
-      await setDoc(ref, {
+      const createPayload: Record<string, unknown> = {
         code,
         roomCode: code,
         ownerId: safeHostId,
@@ -625,6 +638,7 @@ export async function saveSharedRoomToFirestore(
         enableTripPlanner: Boolean(room.enableTripPlanner),
         features: safeFeatures,
         days: safeDays,
+        useTimeSlots: safeUseTimeSlots,
         places: safePlaces,
         members: safeMembers.slice(0, 1),
         isLocked: Boolean(room.isLocked),
@@ -635,7 +649,12 @@ export async function saveSharedRoomToFirestore(
         createdAtIso: clampString(room.createdAt, 64, new Date().toISOString()),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (safeTimeSlots) {
+        createPayload.timeSlots = safeTimeSlots;
+      }
+
+      await setDoc(ref, createPayload);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

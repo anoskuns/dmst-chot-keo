@@ -1,5 +1,17 @@
 import { useState } from 'react';
-import { AlertTriangle, Check, Copy, Play, Share2, Users, Wifi, WifiOff } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Loader2,
+  Play,
+  Share2,
+  UserMinus,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import {
   MemberRecord,
   RealtimeRoomMember,
@@ -23,6 +35,7 @@ interface RealtimeGroupBarProps {
   syncStatus?: RealtimeSyncStatus;
   syncError?: string | null;
   onStartSwiping?: () => void;
+  onKickMember?: (memberKey: string, memberName: string) => Promise<void> | void;
 }
 
 interface DisplayMemberItem {
@@ -50,9 +63,15 @@ export function RealtimeGroupBar({
   syncStatus = 'connecting',
   syncError = null,
   onStartSwiping,
+  onKickMember,
 }: RealtimeGroupBarProps) {
   const [feedback, setFeedback] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [confirmKickTarget, setConfirmKickTarget] = useState<{
+    key: string;
+    name: string;
+  } | null>(null);
+  const [kickingKey, setKickingKey] = useState<string | null>(null);
 
   const totalPlaces = room.places.length;
   const phase: RoomPhase =
@@ -168,6 +187,22 @@ export function RealtimeGroupBar({
     }
   };
 
+  const handleConfirmKick = async () => {
+    if (!confirmKickTarget || !onKickMember) return;
+    const { key, name } = confirmKickTarget;
+    setKickingKey(key);
+    try {
+      await onKickMember(key, name);
+      setFeedback(`Đã xóa ${name} khỏi phòng.`);
+      window.setTimeout(() => setFeedback(''), 3000);
+      setConfirmKickTarget(null);
+    } catch {
+      setFeedback(`Không thể xóa ${name} lúc này. Vui lòng thử lại.`);
+    } finally {
+      setKickingKey(null);
+    }
+  };
+
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 mb-5 space-y-3">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -272,7 +307,23 @@ export function RealtimeGroupBar({
           const progressPct =
             totalPlaces > 0 ? Math.round((clampedSwiped / totalPlaces) * 100) : 0;
 
-          return (
+          const handleConfirmKick = async () => {
+    if (!confirmKickTarget || !onKickMember) return;
+    const { key, name } = confirmKickTarget;
+    setKickingKey(key);
+    try {
+      await onKickMember(key, name);
+      setFeedback(`Đã xóa ${name} khỏi phòng.`);
+      window.setTimeout(() => setFeedback(''), 3000);
+      setConfirmKickTarget(null);
+    } catch {
+      setFeedback(`Không thể xóa ${name} lúc này. Vui lòng thử lại.`);
+    } finally {
+      setKickingKey(null);
+    }
+  };
+
+  return (
             <div
               key={member.key}
               className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 shrink-0 min-w-[168px]"
@@ -300,10 +351,28 @@ export function RealtimeGroupBar({
               </div>
 
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-xs font-semibold text-slate-900 truncate max-w-[130px] leading-tight">
-                  {member.name}
-                  {member.isCurrentUser ? ' (Bạn)' : ''}
-                </p>
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs font-semibold text-slate-900 truncate max-w-[115px] leading-tight">
+                    {member.name}
+                    {member.isCurrentUser ? ' (Bạn)' : ''}
+                  </p>
+                  {currentMember.isHost && !member.isHost && !member.isCurrentUser && onKickMember && (
+                    <button
+                      type="button"
+                      disabled={kickingKey === member.key}
+                      onClick={() => setConfirmKickTarget({ key: member.key, name: member.name })}
+                      title={`Xóa ${member.name} khỏi phòng`}
+                      aria-label={`Xóa ${member.name} khỏi phòng`}
+                      className="w-6 h-6 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50"
+                    >
+                      {kickingKey === member.key ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <UserMinus className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
                 {room.features.places && totalPlaces > 0 ? (
                   <div className="space-y-1">
                     <p
@@ -332,6 +401,67 @@ export function RealtimeGroupBar({
           );
         })}
       </div>
+
+      {/* Host Kick Confirmation Modal */}
+      {confirmKickTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !kickingKey && setConfirmKickTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kick-member-title"
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 id="kick-member-title" className="text-base font-extrabold text-slate-900">
+                  Xóa {confirmKickTarget.name} khỏi phòng?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Lịch rảnh, ngân sách ẩn danh và các lượt quẹt của {confirmKickTarget.name} sẽ được
+                  gỡ khỏi kết quả chung ngay lập tức.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(kickingKey)}
+                onClick={() => setConfirmKickTarget(null)}
+                aria-label="Đóng"
+                className="w-8 h-8 rounded-lg text-slate-400 hover:bg-slate-100 inline-flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(kickingKey)}
+                onClick={() => setConfirmKickTarget(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold transition-colors"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(kickingKey)}
+                onClick={() => void handleConfirmKick()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                {kickingKey ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UserMinus className="w-4 h-4" />
+                )}
+                <span>Xóa khỏi phòng</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

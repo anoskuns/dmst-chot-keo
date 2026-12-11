@@ -41,6 +41,7 @@ interface RoomWorkspaceProps {
   realtimeSyncStatus?: RealtimeSyncStatus;
   realtimeSyncError?: string | null;
   onStartSwiping?: () => void;
+  onKickMember?: (memberKey: string, memberName: string) => Promise<void> | void;
   onChangeStep: (step: RoomStepId) => void;
   onChangePlannerTab: (tab: PlannerTabId) => void;
   onToggleSlot: (slotKey: string) => void;
@@ -68,6 +69,7 @@ export function RoomWorkspace({
   realtimeSyncStatus = 'connecting',
   realtimeSyncError = null,
   onStartSwiping,
+  onKickMember,
   onChangeStep,
   onChangePlannerTab,
   onToggleSlot,
@@ -160,6 +162,7 @@ export function RoomWorkspace({
           syncStatus={realtimeSyncStatus}
           syncError={realtimeSyncError}
           onStartSwiping={onStartSwiping}
+          onKickMember={onKickMember}
         />
       )}
 

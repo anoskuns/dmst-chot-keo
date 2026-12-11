@@ -9,6 +9,7 @@ import {
   PlannerPlaceEntry,
   RoomData,
   RoomDay,
+  TripExpenseItem,
   TripPlannerData,
   TripTaskItem,
 } from '../types/room';
@@ -393,6 +394,14 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
     room.features.budget && budgetSummary.submittedCount > 0
       ? `${budgetSummary.displayText}/người`
       : null;
+  const inheritedGroupTotalVnd =
+    room.features.budget && budgetSummary.submittedCount > 0
+      ? budgetSummary.groupTotalVnd
+      : null;
+  const inheritedBudgetSubmittedCount =
+    room.features.budget && budgetSummary.submittedCount > 0
+      ? budgetSummary.submittedCount
+      : null;
 
   const nowIso = new Date().toISOString();
 
@@ -404,6 +413,8 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
     numDays,
     inheritedPerPersonBudgetVnd,
     inheritedBudgetLabel,
+    inheritedGroupTotalVnd,
+    inheritedBudgetSubmittedCount,
     isFinalized: false,
     placePool,
     itinerary: [],
@@ -418,6 +429,145 @@ export function initializeTripPlannerFromRoom(room: RoomData): TripPlannerData {
     proposals: [],
     updatedAt: nowIso,
   };
+}
+
+export interface MemberExpenseBalance {
+  name: string;
+  paidVnd: number;
+  shareVnd: number;
+  netVnd: number; // > 0 means others owe this member; < 0 means this member owes
+}
+
+export interface ExpenseSettlementTransfer {
+  from: string;
+  to: string;
+  amountVnd: number;
+}
+
+export interface ExpenseSettlementSummary {
+  totalTrackedActualVnd: number;
+  unassignedActualVnd: number;
+  sharePerPersonVnd: number;
+  balances: MemberExpenseBalance[];
+  transfers: ExpenseSettlementTransfer[];
+}
+
+/**
+ * Computes equal-split member balances and minimal pairwise transfers ("ai chuyển cho ai")
+ * from actual expenses with a recorded payer (`paidBy`).
+ */
+export function calculateExpenseSettlements(
+  expenses: TripExpenseItem[],
+  memberNicknames: string[]
+): ExpenseSettlementSummary {
+  const uniqueNames: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of memberNicknames) {
+    const clean = raw.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    uniqueNames.push(clean);
+  }
+
+  let totalTrackedActualVnd = 0;
+  let unassignedActualVnd = 0;
+  const paidByName = new Map<string, number>();
+
+  for (const exp of expenses) {
+    const amount = Math.max(0, Math.round(exp.actualVnd || 0));
+    if (amount <= 0) continue;
+    const payer = (exp.paidBy || '').trim();
+    if (!payer) {
+      unassignedActualVnd += amount;
+      continue;
+    }
+    if (!seen.has(payer)) {
+      seen.add(payer);
+      uniqueNames.push(payer);
+    }
+    totalTrackedActualVnd += amount;
+    paidByName.set(payer, (paidByName.get(payer) ?? 0) + amount);
+  }
+
+  const count = Math.max(1, uniqueNames.length);
+  const sharePerPersonVnd = Math.round(totalTrackedActualVnd / count);
+
+  const balances: MemberExpenseBalance[] = uniqueNames.map((name) => {
+    const paidVnd = paidByName.get(name) ?? 0;
+    return {
+      name,
+      paidVnd,
+      shareVnd: sharePerPersonVnd,
+      netVnd: paidVnd - sharePerPersonVnd,
+    };
+  });
+
+  // Greedy minimal-transfer settlement
+  const creditors = balances
+    .filter((b) => b.netVnd > 500)
+    .map((b) => ({ name: b.name, amount: b.netVnd }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const debtors = balances
+    .filter((b) => b.netVnd < -500)
+    .map((b) => ({ name: b.name, amount: Math.abs(b.netVnd) }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const transfers: ExpenseSettlementTransfer[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < debtors.length && j < creditors.length) {
+    const debtor = debtors[i];
+    const creditor = creditors[j];
+    const transferAmt = Math.min(debtor.amount, creditor.amount);
+    if (transferAmt >= 1000) {
+      transfers.push({
+        from: debtor.name,
+        to: creditor.name,
+        amountVnd: Math.round(transferAmt / 1000) * 1000,
+      });
+    }
+    debtor.amount -= transferAmt;
+    creditor.amount -= transferAmt;
+    if (debtor.amount <= 500) i++;
+    if (creditor.amount <= 500) j++;
+  }
+
+  return {
+    totalTrackedActualVnd,
+    unassignedActualVnd,
+    sharePerPersonVnd,
+    balances,
+    transfers,
+  };
+}
+
+export function buildSettlementShareText(
+  tripTitle: string,
+  settlement: ExpenseSettlementSummary
+): string {
+  const lines: string[] = [
+    `💸 CHIA TIỀN CHUYẾN ĐI: ${tripTitle.toUpperCase()}`,
+    `• Tổng đã chi (có người ứng): ${formatVnd(settlement.totalTrackedActualVnd)}`,
+    `• Chia đều mỗi người: ${formatVnd(settlement.sharePerPersonVnd)}`,
+  ];
+
+  if (settlement.transfers.length > 0) {
+    lines.push('', '🔁 Chuyển khoản bù trừ:');
+    for (const t of settlement.transfers) {
+      lines.push(`• ${t.from} → ${t.to}: ${formatVnd(t.amountVnd)}`);
+    }
+  } else {
+    lines.push('', '✅ Mọi người đã cân bằng chi phí.');
+  }
+
+  if (settlement.unassignedActualVnd > 0) {
+    lines.push(
+      '',
+      `⚠️ Lưu ý: còn ${formatVnd(settlement.unassignedActualVnd)} thực chi chưa ghi Người ứng.`
+    );
+  }
+  return lines.join('\n');
 }
 
 export function buildTripPlannerShareSummary(room: RoomData, planner: TripPlannerData): string {

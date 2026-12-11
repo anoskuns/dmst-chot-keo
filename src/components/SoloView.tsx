@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -74,6 +74,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
   const [historyIds, setHistoryIds] = useState<string[]>([]);
   const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
   const [cardStyle, setCardStyle] = useState<SwipeCardStyle>('static');
+  const [activeCategoryTab, setActiveCategoryTab] = useState<string>('all');
   const [copyStatus, setCopyStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [catalog, setCatalog] = useState<PublicCatalogData | null>(null);
 
@@ -149,6 +150,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     setVotes({});
     setHistoryIds([]);
     setExitDirection(null);
+    setActiveCategoryTab('all');
     if (!keepLiked) setLikedPlaces([]);
     setCopyStatus(null);
   };
@@ -166,9 +168,49 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     setStage('swipe');
   };
 
+  const soloPlaceMatchesCategory = (place: PlaceOption, catName: string): boolean => {
+    const target = catName.trim().toLowerCase();
+    if (!target) return true;
+    if (place.category.trim().toLowerCase() === target) return true;
+    return Boolean(place.categoryNames?.some((cn) => cn.trim().toLowerCase() === target));
+  };
+
+  const soloCategoryTabs = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const addName = (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) return;
+      seen.add(lower);
+      names.push(clean);
+    };
+    activityOptions.forEach(addName);
+    for (const p of recommendedPlaces) {
+      if (p.categoryNames && p.categoryNames.length > 0) {
+        p.categoryNames.forEach(addName);
+      } else {
+        addName(p.category);
+      }
+    }
+    return names
+      .map((name) => ({
+        name,
+        count: recommendedPlaces.filter((p) => soloPlaceMatchesCategory(p, name)).length,
+      }))
+      .filter((t) => t.count > 0);
+  }, [activityOptions, recommendedPlaces]);
+
+  const filteredSoloPlaces =
+    activeCategoryTab === 'all'
+      ? recommendedPlaces
+      : recommendedPlaces.filter((p) => soloPlaceMatchesCategory(p, activeCategoryTab));
+
   const totalPlaces = recommendedPlaces.length;
   const votedCount = Object.keys(votes).length;
-  const unvotedPlaces = recommendedPlaces.filter((p) => !votes[p.id]);
+  const unvotedPlaces = filteredSoloPlaces.filter((p) => !votes[p.id]);
+  const totalUnvotedCount = recommendedPlaces.filter((p) => !votes[p.id]).length;
   const activePlace = unvotedPlaces[0] || null;
   const upcomingStack = unvotedPlaces.slice(1, 3);
 
@@ -487,6 +529,48 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
             </div>
           </div>
 
+          {/* Dynamic Category Filter Tabs (Synced with Admin Categories) */}
+          {soloCategoryTabs.length > 1 && (
+            <div
+              role="tablist"
+              aria-label="Lọc theo loại hoạt động"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCategoryTab === 'all'}
+                onClick={() => setActiveCategoryTab('all')}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 ${
+                  activeCategoryTab === 'all'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Tất cả ({totalPlaces})
+              </button>
+              {soloCategoryTabs.map((tab) => {
+                const selected = activeCategoryTab === tab.name;
+                return (
+                  <button
+                    key={tab.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveCategoryTab(tab.name)}
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 ${
+                      selected
+                        ? 'bg-orange-600 text-white border-orange-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                    }`}
+                  >
+                    {tab.name} ({tab.count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* Layered Swipe Deck */}
             <div className="lg:col-span-7 max-w-[430px] w-full mx-auto lg:mx-0 space-y-5">
@@ -600,17 +684,29 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                     <Check className="w-6 h-6" />
                   </div>
                   <h3 className="text-xl font-bold text-slate-900 font-display">
-                    Đã quẹt hết lượt này
+                    {activeCategoryTab !== 'all' && totalUnvotedCount > 0
+                      ? `Đã quẹt hết mục "${activeCategoryTab}"`
+                      : 'Đã quẹt hết lượt này'}
                   </h3>
                   <div className="flex flex-wrap justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => drawShuffledDeck(budgetVnd, true)}
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-                    >
-                      <Shuffle className="w-4 h-4" />
-                      <span>Quẹt thêm ngẫu nhiên</span>
-                    </button>
+                    {activeCategoryTab !== 'all' && totalUnvotedCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveCategoryTab('all')}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                      >
+                        <span>Xem tất cả ({totalUnvotedCount} còn lại)</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => drawShuffledDeck(budgetVnd, true)}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                        <span>Quẹt thêm ngẫu nhiên</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setStage('input')}

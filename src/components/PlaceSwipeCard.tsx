@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ExternalLink,
   Heart,
+  Loader2,
   MapPin,
   Pause,
   Play,
@@ -14,7 +15,12 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { isSafeTikTokEmbedUrl } from '../lib/mediaValidation';
+import {
+  getTikTokPlayerUrl,
+  isSafeTikTokEmbedUrl,
+  isTikTokShortLink,
+  resolveTikTokShortUrl,
+} from '../lib/mediaValidation';
 import { isSafeHttpUrl } from '../lib/supabase';
 import { PlaceOption, PlaceVoteValue, SwipeCardStyle } from '../types/room';
 import { formatPriceRange } from '../utils/calculations';
@@ -76,6 +82,9 @@ export function PlaceSwipeCard({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [photoIdx, setPhotoIdx] = useState(0);
   const [videoIdx, setVideoIdx] = useState(0);
+  const [resolvedTikTokUrls, setResolvedTikTokUrls] = useState<Record<string, string>>({});
+  const [resolvingTikTokId, setResolvingTikTokId] = useState<string | null>(null);
+  const [tikTokIframeLoadedKey, setTikTokIframeLoadedKey] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -115,6 +124,29 @@ export function PlaceSwipeCard({
     }
   }, [isPlaying, isMuted, activeRealVideo?.id, cardStyle]);
 
+  // Auto-resolve short TikTok links (vt.tiktok.com / vm.tiktok.com) to Player v1 via /api/resolve-tiktok
+  useEffect(() => {
+    if (cardStyle !== 'video' || !activeRealVideo || activeRealVideo.sourceType !== 'tiktok') {
+      return;
+    }
+    const directPlayerUrl = getTikTokPlayerUrl(activeRealVideo.embedUrl, activeRealVideo.sourceUrl);
+    if (directPlayerUrl || resolvedTikTokUrls[activeRealVideo.id]) return;
+    if (!isTikTokShortLink(activeRealVideo.sourceUrl)) return;
+
+    let cancelled = false;
+    setResolvingTikTokId(activeRealVideo.id);
+    void resolveTikTokShortUrl(activeRealVideo.sourceUrl).then((res) => {
+      if (cancelled) return;
+      setResolvingTikTokId((cur) => (cur === activeRealVideo.id ? null : cur));
+      if (res.ok && res.playerUrl) {
+        setResolvedTikTokUrls((prev) => ({ ...prev, [activeRealVideo.id]: res.playerUrl }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cardStyle, activeRealVideo, resolvedTikTokUrls]);
+
   // Story timer for fallback cinematic preview (only when no real video is attached)
   useEffect(() => {
     if (cardStyle !== 'video' || hasRealVideos || !isPlaying) return;
@@ -134,12 +166,22 @@ export function PlaceSwipeCard({
   };
 
   if (cardStyle === 'video') {
-    /* ===== REAL PUBLISHED VIDEO MODE (Supabase MP4/WebM or TikTok Embed) ===== */
+    /* ===== REAL PUBLISHED VIDEO MODE (Supabase MP4/WebM or TikTok Player v1) ===== */
     if (hasRealVideos && activeRealVideo) {
       const isUploaded =
         activeRealVideo.sourceType === 'uploaded' && isSafeHttpUrl(activeRealVideo.sourceUrl);
+      const computedTikTokPlayerUrl =
+        activeRealVideo.sourceType === 'tiktok'
+          ? getTikTokPlayerUrl(activeRealVideo.embedUrl, activeRealVideo.sourceUrl) ||
+            resolvedTikTokUrls[activeRealVideo.id] ||
+            ''
+          : '';
       const isTikTokEmbed =
-        activeRealVideo.sourceType === 'tiktok' && isSafeTikTokEmbedUrl(activeRealVideo.embedUrl);
+        activeRealVideo.sourceType === 'tiktok' &&
+        Boolean(computedTikTokPlayerUrl) &&
+        isSafeTikTokEmbedUrl(computedTikTokPlayerUrl);
+      const isTikTokResolving =
+        activeRealVideo.sourceType === 'tiktok' && resolvingTikTokId === activeRealVideo.id;
       const isLandscapeOrSquare =
         activeRealVideo.aspectRatio === 'landscape' || activeRealVideo.aspectRatio === 'square';
 
@@ -155,87 +197,352 @@ export function PlaceSwipeCard({
           dragConstraints={{ left: 0, right: 0 }}
           dragElastic={0.72}
           onDragEnd={handleDragEnd}
-          className={`relative h-[500px] sm:h-[540px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
+          className={`relative h-[530px] sm:h-[575px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
             isLocked ? '' : 'cursor-grab active:cursor-grabbing'
           }`}
         >
-          {/* Video Stage */}
-          {isUploaded ? (
-            <div
-              onClick={() => setIsPlaying((p) => !p)}
-              className="absolute inset-0 bg-slate-950 flex items-center justify-center"
-            >
-              {isLandscapeOrSquare && (
-                <div className="absolute inset-0 opacity-30 blur-xl scale-110 pointer-events-none">
-                  <PlaceImage place={place} className="w-full h-full" />
-                </div>
-              )}
-              <video
-                ref={videoRef}
-                key={activeRealVideo.id}
-                src={activeRealVideo.sourceUrl}
-                poster={
-                  activeRealVideo.thumbnailUrl && isSafeHttpUrl(activeRealVideo.thumbnailUrl)
-                    ? activeRealVideo.thumbnailUrl
-                    : place.imageUrl || undefined
-                }
-                autoPlay
-                loop
-                muted={isMuted}
-                playsInline
-                className={
-                  isLandscapeOrSquare
-                    ? 'relative z-1 w-full max-h-[68%] object-contain bg-black/80 shadow-lg'
-                    : 'w-full h-full object-cover'
-                }
-              />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/90 z-2" />
-            </div>
-          ) : isTikTokEmbed ? (
-            <div className="absolute inset-0 bg-slate-950 flex flex-col">
-              <div className="h-14 shrink-0" />
+          {isTikTokEmbed || isTikTokResolving ? (
+            /* Dedicated TikTok Player v1 layout: strict 9:16 box, zero white borders, official referrerPolicy & allow */
+            <div className="relative z-10 h-full flex flex-col bg-slate-950">
+              {/* Top Bar */}
               <div
-                className="flex-1 min-h-0 px-3 pb-28 flex items-center justify-center"
+                className="shrink-0 px-4 pt-3 pb-1.5 space-y-2"
                 onPointerDown={(e) => e.stopPropagation()}
               >
-                <div className="w-full h-full max-w-[330px] rounded-2xl overflow-hidden bg-black border border-white/10">
-                  <iframe
-                    key={activeRealVideo.id}
-                    src={activeRealVideo.embedUrl}
-                    title={activeRealVideo.title}
-                    className="w-full h-full border-0"
-                    sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"
-                    allow="encrypted-media; fullscreen"
-                    referrerPolicy="no-referrer"
-                  />
+                {realVideos.length > 1 && (
+                  <div
+                    className="grid gap-1.5"
+                    style={{ gridTemplateColumns: `repeat(${realVideos.length}, 1fr)` }}
+                  >
+                    {realVideos.map((v, idx) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        aria-label={`Video ${idx + 1}`}
+                        onClick={() => setVideoIdx(idx)}
+                        className={`h-1.5 rounded-full transition-colors ${
+                          idx === videoIdx ? 'bg-white' : 'bg-white/30 hover:bg-white/55'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-xs text-white/95 font-medium">
+                  <span className="truncate">TikTok Review · {activeRealVideo.title}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {activeRealVideo.sourceUrl && isSafeHttpUrl(activeRealVideo.sourceUrl) && (
+                      <a
+                        href={activeRealVideo.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Mở video trên TikTok"
+                        className="h-7 px-2 rounded-full bg-white/10 hover:bg-white/20 text-white/90 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                      >
+                        <span>TikTok</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    {realVideos.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Video trước"
+                          onClick={() =>
+                            setVideoIdx((prev) => (prev - 1 + realVideos.length) % realVideos.length)
+                          }
+                          className="w-7 h-7 rounded-full bg-white/10 text-white inline-flex items-center justify-center hover:bg-white/20"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Video tiếp theo"
+                          onClick={() => setVideoIdx((prev) => (prev + 1) % realVideos.length)}
+                          className="w-7 h-7 rounded-full bg-white/10 text-white inline-flex items-center justify-center hover:bg-white/20"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div className="absolute inset-0">
-              <PlaceImage place={place} className="w-full h-full pointer-events-none" />
-              <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-black/40 to-black/92" />
+
+              {/* Center Stage: Explicit 9:16 Black Player + Non-overlapping Right Rail */}
               <div
-                className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-10"
+                className="flex-1 min-h-0 px-3 sm:px-4 flex items-center justify-center gap-2.5 sm:gap-3"
                 onPointerDown={(e) => e.stopPropagation()}
               >
-                <p className="text-sm font-semibold text-white mb-3 max-w-xs">
-                  {activeRealVideo.title}
-                </p>
-                {activeRealVideo.sourceUrl && isSafeHttpUrl(activeRealVideo.sourceUrl) && (
+                {(() => {
+                  const iframeKey = `${activeRealVideo.id}-${computedTikTokPlayerUrl}`;
+                  const isIframeReady = tikTokIframeLoadedKey === iframeKey;
+                  return (
+                    <div className="relative w-[224px] sm:w-[244px] aspect-[9/16] shrink-0 rounded-2xl overflow-hidden bg-black border-0 shadow-2xl">
+                      {(isTikTokResolving || !isIframeReady) && (
+                        <div className="pointer-events-none absolute inset-0 z-10 bg-black flex flex-col items-center justify-center gap-2 text-white/80 text-xs px-4 text-center">
+                          <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
+                          <span>Đang tải video TikTok...</span>
+                        </div>
+                      )}
+                      {!isTikTokResolving && (
+                        <iframe
+                          key={iframeKey}
+                          src={computedTikTokPlayerUrl}
+                          title={activeRealVideo.title}
+                          onLoad={() => setTikTokIframeLoadedKey(iframeKey)}
+                          className="absolute inset-0 block w-full h-full border-0 bg-black"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
+                          allowFullScreen
+                          referrerPolicy="strict-origin-when-cross-origin"
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Bookmark & Location buttons cleanly outside the 9:16 player frame */}
+                <div className="shrink-0 self-end pb-1 flex flex-col items-center gap-2.5">
+                  {onToggleBookmark && (
+                    <button
+                      type="button"
+                      onClick={onToggleBookmark}
+                      aria-label={isBookmarked ? 'Bỏ lưu quán' : 'Lưu quán yêu thích'}
+                      className={`min-w-[42px] min-h-[42px] rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                        isBookmarked
+                          ? 'bg-orange-600 border-orange-400 text-white'
+                          : 'bg-white/10 border-white/15 text-white hover:bg-white/20'
+                      }`}
+                    >
+                      <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-white' : ''}`} />
+                    </button>
+                  )}
+
                   <a
-                    href={activeRealVideo.sourceUrl}
+                    href={safeMapsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="h-11 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg"
+                    onClick={onOpenMap}
+                    aria-label={`Google Maps ${place.name}`}
+                    className="min-w-[42px] min-h-[42px] rounded-full bg-white/10 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-orange-600 hover:border-orange-400 transition-colors"
                   >
-                    <Play className="w-4 h-4 fill-white" />
-                    <span>Xem video trên TikTok</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
+                    <MapPin className="w-4 h-4" />
                   </a>
+
+                  {typeof likes === 'number' && (
+                    <span className="text-[11px] font-mono font-bold text-white/90 tabular-nums">
+                      {likes}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Bottom Venue Identity (strictly below player, never overlaps controls) */}
+              <div
+                className="shrink-0 px-4 sm:px-5 pt-2.5 pb-4 text-white space-y-0.5"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <h3 className="text-lg sm:text-xl font-extrabold leading-tight font-display truncate">
+                  {place.name}
+                </h3>
+                <p className="text-xs font-mono font-semibold text-white/90 tabular-nums truncate">
+                  {formatPriceRange(place.priceMin, place.priceMax)} · {place.area}
+                </p>
+                {activeRealVideo.description && (
+                  <p className="text-xs text-white/75 line-clamp-1">
+                    {activeRealVideo.description}
+                  </p>
                 )}
               </div>
             </div>
+          ) : (
+            <>
+              {/* Uploaded MP4/WebM Stage or Fallback Link */}
+              {isUploaded ? (
+                <div
+                  onClick={() => setIsPlaying((p) => !p)}
+                  className="absolute inset-0 bg-slate-950 flex items-center justify-center"
+                >
+                  {isLandscapeOrSquare && (
+                    <div className="absolute inset-0 opacity-30 blur-xl scale-110 pointer-events-none">
+                      <PlaceImage place={place} className="w-full h-full" />
+                    </div>
+                  )}
+                  <video
+                    ref={videoRef}
+                    key={activeRealVideo.id}
+                    src={activeRealVideo.sourceUrl}
+                    poster={
+                      activeRealVideo.thumbnailUrl && isSafeHttpUrl(activeRealVideo.thumbnailUrl)
+                        ? activeRealVideo.thumbnailUrl
+                        : place.imageUrl || undefined
+                    }
+                    autoPlay
+                    loop
+                    muted={isMuted}
+                    playsInline
+                    className={
+                      isLandscapeOrSquare
+                        ? 'relative z-1 w-full max-h-[68%] object-contain bg-black/80 shadow-lg'
+                        : 'w-full h-full object-cover'
+                    }
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/90 z-2" />
+                </div>
+              ) : (
+                <div className="absolute inset-0">
+                  <PlaceImage place={place} className="w-full h-full pointer-events-none" />
+                  <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-black/40 to-black/92" />
+                  <div
+                    className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-10"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <p className="text-sm font-semibold text-white mb-3 max-w-xs">
+                      {activeRealVideo.title}
+                    </p>
+                    {activeRealVideo.sourceUrl && isSafeHttpUrl(activeRealVideo.sourceUrl) && (
+                      <a
+                        href={activeRealVideo.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-11 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg"
+                      >
+                        <Play className="w-4 h-4 fill-white" />
+                        <span>Xem video trên TikTok</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Top Bar: Video segments + switcher when multiple videos exist */}
+              <div
+                className="absolute inset-x-0 top-0 z-20 p-4 space-y-2"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {realVideos.length > 1 && (
+                  <div
+                    className="grid gap-1.5"
+                    style={{ gridTemplateColumns: `repeat(${realVideos.length}, 1fr)` }}
+                  >
+                    {realVideos.map((v, idx) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        aria-label={`Video ${idx + 1}`}
+                        onClick={() => setVideoIdx(idx)}
+                        className={`h-1.5 rounded-full transition-colors ${
+                          idx === videoIdx ? 'bg-white' : 'bg-white/30 hover:bg-white/55'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-xs text-white/95 font-medium">
+                  <span className="truncate">
+                    {activeRealVideo.sourceType === 'tiktok' ? 'TikTok Review' : 'Video Review'} ·{' '}
+                    {activeRealVideo.title}
+                  </span>
+                  {realVideos.length > 1 && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label="Video trước"
+                        onClick={() =>
+                          setVideoIdx((prev) => (prev - 1 + realVideos.length) % realVideos.length)
+                        }
+                        className="w-7 h-7 rounded-full bg-black/50 text-white inline-flex items-center justify-center hover:bg-black/75"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Video tiếp theo"
+                        onClick={() => setVideoIdx((prev) => (prev + 1) % realVideos.length)}
+                        className="w-7 h-7 rounded-full bg-black/50 text-white inline-flex items-center justify-center hover:bg-black/75"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Action Rail (for uploaded video controls + bookmark + map) */}
+              <div
+                className="absolute right-3.5 bottom-24 z-20 flex flex-col items-center gap-2.5"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {isUploaded && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIsPlaying((p) => !p)}
+                      aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
+                      className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-black/80 transition-colors"
+                    >
+                      {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsMuted((m) => !m)}
+                      aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+                      className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-black/80 transition-colors"
+                    >
+                      {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+                    </button>
+                  </>
+                )}
+
+                {onToggleBookmark && (
+                  <button
+                    type="button"
+                    onClick={onToggleBookmark}
+                    aria-label={isBookmarked ? 'Bỏ lưu quán' : 'Lưu quán yêu thích'}
+                    className={`min-w-[44px] min-h-[44px] rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                      isBookmarked
+                        ? 'bg-orange-600 border-orange-400 text-white'
+                        : 'bg-black/55 border-white/15 text-white hover:bg-black/80'
+                    }`}
+                  >
+                    <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-white' : ''}`} />
+                  </button>
+                )}
+
+                <a
+                  href={safeMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={onOpenMap}
+                  aria-label={`Google Maps ${place.name}`}
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-orange-600 transition-colors"
+                >
+                  <MapPin className="w-5 h-5" />
+                </a>
+
+                {typeof likes === 'number' && (
+                  <span className="text-[11px] font-mono font-bold text-white tabular-nums">
+                    {likes}
+                  </span>
+                )}
+              </div>
+
+              {/* Bottom Venue Identity */}
+              <div
+                className="absolute inset-x-0 bottom-0 z-20 p-5 pr-16 text-white space-y-1 pointer-events-auto"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <h3 className="text-xl sm:text-2xl font-extrabold leading-tight font-display truncate">
+                  {place.name}
+                </h3>
+                <p className="text-xs font-mono font-semibold text-white/95 tabular-nums truncate">
+                  {formatPriceRange(place.priceMin, place.priceMax)} · {place.area}
+                </p>
+                {activeRealVideo.description && (
+                  <p className="text-xs text-white/80 line-clamp-1">{activeRealVideo.description}</p>
+                )}
+              </div>
+            </>
           )}
 
           {/* Drag Direction Tints */}
@@ -264,134 +571,6 @@ export function PlaceSwipeCard({
             <X className="w-4 h-4" />
             <span>BỎ QUA</span>
           </motion.div>
-
-          {/* Top Bar: Video segments + switcher when multiple videos exist */}
-          <div
-            className="absolute inset-x-0 top-0 z-20 p-4 space-y-2"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {realVideos.length > 1 && (
-              <div
-                className="grid gap-1.5"
-                style={{ gridTemplateColumns: `repeat(${realVideos.length}, 1fr)` }}
-              >
-                {realVideos.map((v, idx) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    aria-label={`Video ${idx + 1}`}
-                    onClick={() => setVideoIdx(idx)}
-                    className={`h-1.5 rounded-full transition-colors ${
-                      idx === videoIdx ? 'bg-white' : 'bg-white/30 hover:bg-white/55'
-                    }`}
-                  />
-                ))}
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-2 text-xs text-white/95 font-medium">
-              <span className="truncate">
-                {activeRealVideo.sourceType === 'tiktok' ? 'TikTok Review' : 'Video Review'} ·{' '}
-                {activeRealVideo.title}
-              </span>
-              {realVideos.length > 1 && (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    aria-label="Video trước"
-                    onClick={() =>
-                      setVideoIdx((prev) => (prev - 1 + realVideos.length) % realVideos.length)
-                    }
-                    className="w-7 h-7 rounded-full bg-black/50 text-white inline-flex items-center justify-center hover:bg-black/75"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Video tiếp theo"
-                    onClick={() => setVideoIdx((prev) => (prev + 1) % realVideos.length)}
-                    className="w-7 h-7 rounded-full bg-black/50 text-white inline-flex items-center justify-center hover:bg-black/75"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Action Rail (for uploaded video controls + bookmark + map) */}
-          <div
-            className="absolute right-3.5 bottom-24 z-20 flex flex-col items-center gap-2.5"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {isUploaded && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setIsPlaying((p) => !p)}
-                  aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}
-                  className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-black/80 transition-colors"
-                >
-                  {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsMuted((m) => !m)}
-                  aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-                  className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-black/80 transition-colors"
-                >
-                  {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-                </button>
-              </>
-            )}
-
-            {onToggleBookmark && (
-              <button
-                type="button"
-                onClick={onToggleBookmark}
-                aria-label={isBookmarked ? 'Bỏ lưu quán' : 'Lưu quán yêu thích'}
-                className={`min-w-[44px] min-h-[44px] rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
-                  isBookmarked
-                    ? 'bg-orange-600 border-orange-400 text-white'
-                    : 'bg-black/55 border-white/15 text-white hover:bg-black/80'
-                }`}
-              >
-                <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-white' : ''}`} />
-              </button>
-            )}
-
-            <a
-              href={safeMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onOpenMap}
-              aria-label={`Google Maps ${place.name}`}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 flex items-center justify-center hover:bg-orange-600 transition-colors"
-            >
-              <MapPin className="w-5 h-5" />
-            </a>
-
-            {typeof likes === 'number' && (
-              <span className="text-[11px] font-mono font-bold text-white tabular-nums">
-                {likes}
-              </span>
-            )}
-          </div>
-
-          {/* Bottom Venue Identity */}
-          <div
-            className="absolute inset-x-0 bottom-0 z-20 p-5 pr-16 text-white space-y-1 pointer-events-auto"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-xl sm:text-2xl font-extrabold leading-tight font-display truncate">
-              {place.name}
-            </h3>
-            <p className="text-xs font-mono font-semibold text-white/95 tabular-nums truncate">
-              {formatPriceRange(place.priceMin, place.priceMax)} · {place.area}
-            </p>
-            {activeRealVideo.description && (
-              <p className="text-xs text-white/80 line-clamp-1">{activeRealVideo.description}</p>
-            )}
-          </div>
         </motion.div>
       );
     }

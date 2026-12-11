@@ -1,5 +1,5 @@
 import { buildGoogleMapsSearchUrl } from '../data/demoData';
-import { isSafeTikTokEmbedUrl } from '../lib/mediaValidation';
+import { getTikTokPlayerUrl, isSafeTikTokEmbedUrl } from '../lib/mediaValidation';
 import { getSupabaseClient, isSafeHttpUrl, isSupabaseConfigured } from '../lib/supabase';
 import { AnalyticsEventType } from '../types/admin';
 import { ActivityType, PlaceOption, PlaceRealVideo, RoomPriceTier } from '../types/room';
@@ -214,16 +214,26 @@ function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
   const realVideos: PlaceRealVideo[] = [...(row.place_videos ?? [])]
     .filter((v) => v.status === 'published')
     .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
-    .map((v) => ({
-      id: v.id,
-      title: v.title,
-      sourceType: v.source_type,
-      sourceUrl: isSafeHttpUrl(v.source_url) ? v.source_url : '',
-      embedUrl: isSafeTikTokEmbedUrl(v.embed_url) ? v.embed_url : '',
-      thumbnailUrl: isSafeHttpUrl(v.thumbnail_url) ? v.thumbnail_url : '',
-      aspectRatio: v.aspect_ratio || 'portrait',
-      description: v.description || '',
-    }))
+    .map((v) => {
+      const safeSourceUrl = isSafeHttpUrl(v.source_url) ? v.source_url : '';
+      const upgradedTikTokPlayerUrl =
+        v.source_type === 'tiktok' ? getTikTokPlayerUrl(v.embed_url, safeSourceUrl) : '';
+      const safeEmbedUrl = upgradedTikTokPlayerUrl
+        ? upgradedTikTokPlayerUrl
+        : isSafeTikTokEmbedUrl(v.embed_url)
+          ? v.embed_url
+          : '';
+      return {
+        id: v.id,
+        title: v.title,
+        sourceType: v.source_type,
+        sourceUrl: safeSourceUrl,
+        embedUrl: safeEmbedUrl,
+        thumbnailUrl: isSafeHttpUrl(v.thumbnail_url) ? v.thumbnail_url : '',
+        aspectRatio: v.aspect_ratio || 'portrait',
+        description: v.description || '',
+      };
+    })
     .filter((v) => Boolean(v.sourceUrl || v.embedUrl));
 
   const minPrice = Math.max(0, Number(row.min_price) || 0);

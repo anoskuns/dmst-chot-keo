@@ -1,4 +1,4 @@
-import { DragEvent, FormEvent, useMemo, useState } from 'react';
+import { DragEvent, FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { BRAND_ASSETS } from '../../constants/brandAssets';
 import { buildGoogleMapsSearchUrl, searchExtraPlacesForPlanner } from '../../data/demoData';
+import { fetchPublicCatalog } from '../../services/publicCatalogService';
 import {
   ActivityType,
   DaySessionId,
+  DEFAULT_ACTIVITIES,
   ItineraryItem,
   MemberRecord,
   PlaceOption,
@@ -46,7 +48,7 @@ interface ItineraryTabProps {
   onUpdatePlanner: (updater: (prev: TripPlannerData) => TripPlannerData) => void;
 }
 
-const ACTIVITIES: ActivityType[] = ['Ăn uống', 'Cà phê', 'Vui chơi', 'Dã ngoại/khác'];
+const ACTIVITIES: ActivityType[] = DEFAULT_ACTIVITIES;
 
 export function ItineraryTab({
   room,
@@ -54,6 +56,23 @@ export function ItineraryTab({
   canEdit,
   onUpdatePlanner,
 }: ItineraryTabProps) {
+  const [categoryOptions, setCategoryOptions] = useState<ActivityType[]>(() =>
+    room.activities && room.activities.length > 0
+      ? Array.from(new Set([...room.activities, ...ACTIVITIES]))
+      : ACTIVITIES
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicCatalog().then((catalog) => {
+      if (!active || !catalog || catalog.categories.length === 0) return;
+      const liveNames = catalog.categories.map((c) => c.name);
+      setCategoryOptions(liveNames);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const days = useMemo(
     () => buildPlannerDays(planner.departureDateIso, planner.numDays),
     [planner.departureDateIso, planner.numDays]
@@ -1167,7 +1186,7 @@ export function ItineraryTab({
                       onChange={(e) => setManualCategory(e.target.value as ActivityType)}
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
                     >
-                      {ACTIVITIES.map((act) => (
+                      {categoryOptions.map((act) => (
                         <option key={act} value={act}>
                           {act}
                         </option>

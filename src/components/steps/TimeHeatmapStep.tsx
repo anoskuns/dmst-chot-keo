@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { ArrowRight, Check, Clock, Info, Lock, RotateCcw } from 'lucide-react';
 import { MemberRecord, RoomData } from '../../types/room';
 import {
-  TIME_PERIODS,
   calculateTimeSummary,
+  getEffectiveTimePeriods,
   makeSlotKey,
 } from '../../utils/calculations';
 
@@ -27,6 +27,11 @@ export function TimeHeatmapStep({
   onNextStep,
 }: TimeHeatmapStepProps) {
   const timeSummary = calculateTimeSummary(room);
+  const activePeriods = getEffectiveTimePeriods(room);
+  const isDayOnlyMode =
+    room.useTimeSlots === false ||
+    (activePeriods.length === 1 && activePeriods[0].id === 'allday');
+  const hasEveningSlot = activePeriods.some((p) => p.id === 'toi');
   const [inspectedSlotKey, setInspectedSlotKey] = useState<string | null>(null);
   const myCount = currentMember.availableSlots.length;
 
@@ -54,10 +59,17 @@ export function TimeHeatmapStep({
     return 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200/70';
   };
 
-  const handleSelectAllEvenings = () => {
+  const handleQuickSelectPreset = () => {
     if (room.isLocked) return;
-    const eveningKeys = room.days.map((d) => makeSlotKey(d.dateIso, 'toi'));
-    const merged = Array.from(new Set([...currentMember.availableSlots, ...eveningKeys]));
+    if (isDayOnlyMode) {
+      const allDayKeys = room.days.map((d) => makeSlotKey(d.dateIso, 'allday'));
+      onSetSlots(allDayKeys);
+      return;
+    }
+    const targetPeriodId = hasEveningSlot ? 'toi' : activePeriods[0]?.id;
+    if (!targetPeriodId) return;
+    const keys = room.days.map((d) => makeSlotKey(d.dateIso, targetPeriodId));
+    const merged = Array.from(new Set([...currentMember.availableSlots, ...keys]));
     onSetSlots(merged);
   };
 
@@ -78,7 +90,7 @@ export function TimeHeatmapStep({
             {timeSummary.totalMembers} đã phản hồi
           </p>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-            Chọn giờ bạn rảnh
+            {isDayOnlyMode ? 'Chọn ngày bạn rảnh' : 'Chọn giờ bạn rảnh'}
           </h2>
         </div>
 
@@ -86,10 +98,14 @@ export function TimeHeatmapStep({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleSelectAllEvenings}
+              onClick={handleQuickSelectPreset}
               className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              Chọn tất cả buổi tối
+              {isDayOnlyMode
+                ? 'Chọn tất cả ngày'
+                : hasEveningSlot
+                  ? 'Chọn tất cả buổi tối'
+                  : `Chọn tất cả ${activePeriods[0]?.label ?? ''}`}
             </button>
             {myCount > 0 && (
               <button
@@ -114,88 +130,144 @@ export function TimeHeatmapStep({
 
       {/* Heatmap Grid Card */}
       <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 space-y-5">
-        <div className="overflow-x-auto -mx-2 px-2 pb-1">
-          <div
-            className="grid gap-2 sm:gap-3"
-            style={{
-              gridTemplateColumns: `minmax(102px, 128px) repeat(${room.days.length}, minmax(74px, 1fr))`,
-            }}
-          >
-            {/* Corner Cell */}
-            <div className="flex items-end pb-2 text-xs font-semibold text-slate-500">
-              Khung giờ
-            </div>
+        {isDayOnlyMode ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            {room.days.map((day) => {
+              const key = makeSlotKey(day.dateIso, 'allday');
+              const stat = timeSummary.slotStats[key];
+              const count = stat?.count || 0;
+              const isMine = currentMember.availableSlots.includes(key);
+              const isTop =
+                timeSummary.maxCount > 0 &&
+                count === timeSummary.maxCount &&
+                timeSummary.status !== 'waiting';
 
-            {/* Day Column Headers */}
-            {room.days.map((day) => (
-              <div key={day.dateIso} className="text-center pb-2">
-                <p className="text-sm font-bold text-slate-900">{day.shortWeekday}</p>
-                <p className="text-xs font-mono text-slate-500 tabular-nums">{day.shortDate}</p>
-              </div>
-            ))}
-
-            {/* Period Rows */}
-            {TIME_PERIODS.map((period) => (
-              <div key={period.id} className="contents">
-                {/* Row label */}
-                <div className="flex flex-col justify-center pr-2 py-1">
-                  <span className="text-sm font-bold text-slate-900">{period.label}</span>
-                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                    {period.range}
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={room.isLocked}
+                  onClick={() => {
+                    setInspectedSlotKey(key);
+                    onToggleSlot(key);
+                  }}
+                  onMouseEnter={() => setInspectedSlotKey(key)}
+                  aria-pressed={isMine}
+                  aria-label={`${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
+                  className={`min-h-[86px] rounded-2xl border p-3 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
+                    count,
+                    timeSummary.totalMembers,
+                    isMine
+                  )}`}
+                >
+                  <span className="text-xs font-bold uppercase tracking-wide opacity-90">
+                    {day.shortWeekday} · {day.shortDate}
                   </span>
-                </div>
-
-                {/* Day Cells */}
-                {room.days.map((day) => {
-                  const key = makeSlotKey(day.dateIso, period.id);
-                  const stat = timeSummary.slotStats[key];
-                  const count = stat?.count || 0;
-                  const isMine = currentMember.availableSlots.includes(key);
-                  const isTop =
-                    timeSummary.maxCount > 0 &&
-                    count === timeSummary.maxCount &&
-                    timeSummary.status !== 'waiting';
-
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      disabled={room.isLocked}
-                      onClick={() => {
-                        setInspectedSlotKey(key);
-                        onToggleSlot(key);
-                      }}
-                      onMouseEnter={() => setInspectedSlotKey(key)}
-                      aria-pressed={isMine}
-                      aria-label={`${period.label} ${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
-                      className={`min-h-[68px] sm:min-h-[76px] rounded-2xl border p-2 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
-                        count,
-                        timeSummary.totalMembers,
-                        isMine
-                      )}`}
-                    >
-                      <span className="text-sm sm:text-base font-mono font-bold tabular-nums leading-none">
-                        {count}/{timeSummary.totalMembers}
-                      </span>
-                      <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
-                        {isMine ? (
-                          <>
-                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>Rảnh</span>
-                          </>
-                        ) : isTop ? (
-                          <span>Đông nhất</span>
-                        ) : (
-                          <span className="opacity-75">Chọn</span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+                  <span className="text-lg font-mono font-extrabold tabular-nums leading-none">
+                    {count}/{timeSummary.totalMembers}
+                  </span>
+                  <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
+                    {isMine ? (
+                      <>
+                        <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>Rảnh</span>
+                      </>
+                    ) : isTop ? (
+                      <span>Đông nhất</span>
+                    ) : (
+                      <span className="opacity-75">Chọn</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </div>
+        ) : (
+          <div className="overflow-x-auto -mx-2 px-2 pb-1">
+            <div
+              className="grid gap-2 sm:gap-3"
+              style={{
+                gridTemplateColumns: `minmax(102px, 128px) repeat(${room.days.length}, minmax(74px, 1fr))`,
+              }}
+            >
+              {/* Corner Cell */}
+              <div className="flex items-end pb-2 text-xs font-semibold text-slate-500">
+                Khung giờ
+              </div>
+
+              {/* Day Column Headers */}
+              {room.days.map((day) => (
+                <div key={day.dateIso} className="text-center pb-2">
+                  <p className="text-sm font-bold text-slate-900">{day.shortWeekday}</p>
+                  <p className="text-xs font-mono text-slate-500 tabular-nums">{day.shortDate}</p>
+                </div>
+              ))}
+
+              {/* Period Rows */}
+              {activePeriods.map((period) => (
+                <div key={period.id} className="contents">
+                  {/* Row label */}
+                  <div className="flex flex-col justify-center pr-2 py-1">
+                    <span className="text-sm font-bold text-slate-900">{period.label}</span>
+                    {period.range && (
+                      <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                        {period.range}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Day Cells */}
+                  {room.days.map((day) => {
+                    const key = makeSlotKey(day.dateIso, period.id);
+                    const stat = timeSummary.slotStats[key];
+                    const count = stat?.count || 0;
+                    const isMine = currentMember.availableSlots.includes(key);
+                    const isTop =
+                      timeSummary.maxCount > 0 &&
+                      count === timeSummary.maxCount &&
+                      timeSummary.status !== 'waiting';
+
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={room.isLocked}
+                        onClick={() => {
+                          setInspectedSlotKey(key);
+                          onToggleSlot(key);
+                        }}
+                        onMouseEnter={() => setInspectedSlotKey(key)}
+                        aria-pressed={isMine}
+                        aria-label={`${period.label} ${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
+                        className={`min-h-[68px] sm:min-h-[76px] rounded-2xl border p-2 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
+                          count,
+                          timeSummary.totalMembers,
+                          isMine
+                        )}`}
+                      >
+                        <span className="text-sm sm:text-base font-mono font-bold tabular-nums leading-none">
+                          {count}/{timeSummary.totalMembers}
+                        </span>
+                        <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
+                          {isMine ? (
+                            <>
+                              <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>Rảnh</span>
+                            </>
+                          ) : isTop ? (
+                            <span>Đông nhất</span>
+                          ) : (
+                            <span className="opacity-75">Chọn</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Legend & Inspected Slot Info (Unboxed clean metadata) */}
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
@@ -210,7 +282,7 @@ export function TimeHeatmapStep({
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3.5 h-3.5 rounded bg-emerald-700 ring-2 ring-orange-500 inline-block" />
-              Bạn đã chọn ({myCount} buổi)
+              Bạn đã chọn ({myCount} {isDayOnlyMode ? 'ngày' : 'buổi'})
             </span>
           </div>
 
@@ -272,10 +344,11 @@ export function TimeHeatmapStep({
         <p className="text-sm text-slate-600">
           {myCount > 0 ? (
             <>
-              Đã chọn <strong className="text-slate-900 tabular-nums">{myCount}</strong> khung giờ
+              Đã chọn <strong className="text-slate-900 tabular-nums">{myCount}</strong>{' '}
+              {isDayOnlyMode ? 'ngày' : 'khung giờ'}
             </>
           ) : (
-            'Chưa chọn khung giờ nào'
+            isDayOnlyMode ? 'Chưa chọn ngày nào' : 'Chưa chọn khung giờ nào'
           )}
         </p>
 

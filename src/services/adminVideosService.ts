@@ -3,6 +3,7 @@ import {
   parseTikTokUrl,
   PLACE_IMAGES_BUCKET,
   PLACE_VIDEOS_BUCKET,
+  resolveTikTokShortUrl,
   validateImageFile,
   validateVideoFile,
 } from '../lib/mediaValidation';
@@ -115,6 +116,15 @@ export async function saveAdminVideo(input: SaveVideoInput): Promise<AdminVideoW
     }
     sourceUrl = parsed.normalizedSourceUrl;
     embedUrl = parsed.embedUrl;
+    if (parsed.isShortLink && !embedUrl) {
+      const resolved = await resolveTikTokShortUrl(parsed.normalizedSourceUrl);
+      if (resolved.ok && resolved.playerUrl) {
+        embedUrl = resolved.playerUrl;
+        if (resolved.resolvedUrl) {
+          sourceUrl = resolved.resolvedUrl;
+        }
+      }
+    }
     storagePath = '';
   } else {
     // Uploaded video file

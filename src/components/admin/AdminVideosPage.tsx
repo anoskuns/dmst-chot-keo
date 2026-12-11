@@ -21,6 +21,7 @@ import {
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import {
   formatFileSize,
+  getTikTokPlayerUrl,
   isSafeTikTokEmbedUrl,
   parseTikTokUrl,
   validateImageFile,
@@ -1042,15 +1043,21 @@ export function AdminVideosPage() {
                   />
                 </div>
               ) : previewVideo.source_type === 'tiktok' &&
-                isSafeTikTokEmbedUrl(previewVideo.embed_url) ? (
-                <div className="w-full max-w-[340px] h-[560px] rounded-xl overflow-hidden bg-black">
+                isSafeTikTokEmbedUrl(
+                  getTikTokPlayerUrl(previewVideo.embed_url, previewVideo.source_url) ||
+                    previewVideo.embed_url
+                ) ? (
+                <div className="relative w-[290px] aspect-[9/16] shrink-0 rounded-2xl overflow-hidden bg-black border-0">
                   <iframe
-                    src={previewVideo.embed_url}
+                    src={
+                      getTikTokPlayerUrl(previewVideo.embed_url, previewVideo.source_url) ||
+                      previewVideo.embed_url
+                    }
                     title={previewVideo.title}
-                    className="w-full h-full border-0"
-                    sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"
-                    allow="encrypted-media; fullscreen"
-                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 block w-full h-full border-0 bg-black"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
                   />
                 </div>
               ) : (

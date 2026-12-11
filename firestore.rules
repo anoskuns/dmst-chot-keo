@@ -26,9 +26,9 @@ rules_version = '2';
 //   - filters: map (optional), placeIds: list<string> (optional, <= 60, immutable)
 //   - roomPhase: 'waiting' | 'swiping' | 'completed' (host-only update)
 //   - activity: string (1..80), activities: list<string> (<= 15)
-//   - enableTimeStep: bool, enableTripPlanner: bool (optional)
+//   - enableTimeStep: bool, enableTripPlanner: bool (optional), useTimeSlots: bool (optional)
 //   - features: map { time: bool, budget: bool, places: bool }
-//   - days: list (<= 14), places: list (<= 60)
+//   - days: list (<= 35), timeSlots: list (optional, <= 12), places: list (<= 60)
 //   - members: list (1..25; size == 1 & members[0].userId == creator on create; host-only update)
 //   - isLocked: bool, isDemo: false (demo rooms are local-only)
 //   - status: 'active' | 'expired' (host-only update)
@@ -36,17 +36,17 @@ rules_version = '2';
 //   - tripPlanner: map | null (host or enrolled room member while active)
 //   - createdAtIso: string (<= 64, immutable), createdAt: timestamp (immutable), updatedAt: timestamp
 //
-// Subcollection: /rooms/{roomCode}/members/{memberUid} (Strict Self-Owned)
+// Subcollection: /rooms/{roomCode}/members/{memberUid} (Self-Owned; Host may delete non-host member on kick)
 //   - uid: string (immutable, == memberUid == request.auth.uid)
 //   - roomCode: string (immutable, == roomCode)
 //   - displayName: string (1..80), photoURL: string (<= 600), isOnline: bool
 //   - swipedCount: int (0..100, open-room update only)
-//   - availableSlots: list<string> (optional, <= 60, open-room update only)
+//   - availableSlots: list<string> (optional, <= 350, item <= 64 chars, open-room update only)
 //   - hasSubmittedTime: bool (optional, open-room update only)
 //   - privateBudgetVnd: number (0..500000000) | null (optional, open-room update only)
 //   - joinedAt: timestamp (immutable), updatedAt: timestamp
 //
-// Subcollection: /rooms/{roomCode}/votes/{voteId} (Strict Enrolled-Member Self-Owned)
+// Subcollection: /rooms/{roomCode}/votes/{voteId} (Enrolled-Member Self-Owned; Host may delete on kick cleanup)
 //   - voteId == placeId + '_' + request.auth.uid
 //   - roomCode: string (immutable), placeId: string (immutable), uid: string (immutable)
 //   - displayName: string (1..80), photoURL: string (<= 600)
@@ -240,6 +240,7 @@ service cloud.firestore {
         tp.keys().hasOnly([
           'initializedAt', 'tripTitle', 'area', 'departureDateIso', 'numDays',
           'inheritedPerPersonBudgetVnd', 'inheritedBudgetLabel',
+          'inheritedGroupTotalVnd', 'inheritedBudgetSubmittedCount',
           'isFinalized', 'finalizedAt', 'finalizedBy',
           'placePool', 'itinerary', 'packingList', 'expenses',
           'tasks', 'proposals', 'updatedAt'
@@ -251,6 +252,8 @@ service cloud.firestore {
         tp.numDays is int && tp.numDays >= 1 && tp.numDays <= 14 &&
         (!('inheritedPerPersonBudgetVnd' in tp) || tp.inheritedPerPersonBudgetVnd == null || tp.inheritedPerPersonBudgetVnd is number) &&
         (!('inheritedBudgetLabel' in tp) || tp.inheritedBudgetLabel == null || (tp.inheritedBudgetLabel is string && tp.inheritedBudgetLabel.size() <= 100)) &&
+        (!('inheritedGroupTotalVnd' in tp) || tp.inheritedGroupTotalVnd == null || (tp.inheritedGroupTotalVnd is number && tp.inheritedGroupTotalVnd >= 0 && tp.inheritedGroupTotalVnd <= 12500000000)) &&
+        (!('inheritedBudgetSubmittedCount' in tp) || tp.inheritedBudgetSubmittedCount == null || (tp.inheritedBudgetSubmittedCount is int && tp.inheritedBudgetSubmittedCount >= 0 && tp.inheritedBudgetSubmittedCount <= 25)) &&
         tp.isFinalized is bool &&
         (!('finalizedAt' in tp) || tp.finalizedAt == null || (tp.finalizedAt is string && tp.finalizedAt.size() <= 64)) &&
         (!('finalizedBy' in tp) || tp.finalizedBy == null || (tp.finalizedBy is string && tp.finalizedBy.size() <= 80)) &&
@@ -273,7 +276,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'code', 'roomCode', 'ownerId', 'hostId', 'title', 'area', 'filters',
           'placeIds', 'roomPhase', 'activity', 'activities',
-          'enableTimeStep', 'enableTripPlanner', 'features', 'days', 'places', 'members',
+          'enableTimeStep', 'enableTripPlanner', 'useTimeSlots', 'timeSlots',
+          'features', 'days', 'places', 'members',
           'isLocked', 'isDemo', 'status', 'confirmedPlan', 'tripPlanner', 'createdAtIso',
           'createdAt', 'updatedAt'
         ]) &&
@@ -290,8 +294,10 @@ service cloud.firestore {
         isValidStringList(data.activities, 15) &&
         data.enableTimeStep is bool &&
         (!('enableTripPlanner' in data) || data.enableTripPlanner is bool) &&
+        (!('useTimeSlots' in data) || data.useTimeSlots is bool) &&
+        (!('timeSlots' in data) || (data.timeSlots is list && data.timeSlots.size() <= 12)) &&
         isValidRoomFeatures(data.features) &&
-        data.days is list && data.days.size() <= 14 &&
+        data.days is list && data.days.size() <= 35 &&
         data.places is list && data.places.size() <= 60 &&
         data.members is list && data.members.size() >= 1 && data.members.size() <= 25 &&
         data.isLocked is bool &&
@@ -319,7 +325,7 @@ service cloud.firestore {
         data.photoURL is string && data.photoURL.size() <= 600 &&
         data.isOnline is bool &&
         data.swipedCount is int && data.swipedCount >= 0 && data.swipedCount <= 100 &&
-        (!('availableSlots' in data) || (isValidStringList(data.availableSlots, 60) && (data.availableSlots.size() == 0 || data.availableSlots[0].size() <= 32))) &&
+        (!('availableSlots' in data) || (isValidStringList(data.availableSlots, 350) && (data.availableSlots.size() == 0 || data.availableSlots[0].size() <= 64))) &&
         (!('hasSubmittedTime' in data) || data.hasSubmittedTime is bool) &&
         (!('privateBudgetVnd' in data) || data.privateBudgetVnd == null || (data.privateBudgetVnd is number && data.privateBudgetVnd >= 0 && data.privateBudgetVnd <= 500000000)) &&
         data.joinedAt is timestamp &&
@@ -539,8 +545,11 @@ service cloud.firestore {
         allow delete: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(memberUid) &&
-          memberUid == request.auth.uid &&
-          roomExists(roomCode);
+          roomExists(roomCode) &&
+          (
+            memberUid == request.auth.uid ||
+            (isRoomOwner(roomCode) && memberUid != request.auth.uid)
+          );
       }
 
       // --- Subcollection: /rooms/{roomCode}/votes/{voteId} ---
@@ -574,9 +583,13 @@ service cloud.firestore {
         allow delete: if isAuthenticatedUser() &&
           isValidId(roomCode) &&
           isValidId(voteId) &&
-          isRoomMember(roomCode) &&
-          existing().uid == request.auth.uid &&
-          roomIsOpenForVoting(roomCode);
+          roomExists(roomCode) &&
+          (
+            (isRoomMember(roomCode) &&
+              existing().uid == request.auth.uid &&
+              roomIsOpenForVoting(roomCode)) ||
+            isRoomOwner(roomCode)
+          );
       }
     }
   }

@@ -28,7 +28,7 @@ import {
   calculatePlaceSummary,
   formatPriceRange,
 } from '../../utils/calculations';
-import { trackPlaceAnalyticsEvent } from '../../services/publicCatalogService';
+import { fetchPublicCatalog, trackPlaceAnalyticsEvent } from '../../services/publicCatalogService';
 import { PlaceImage } from '../PlaceImage';
 import { PlaceSwipeCard } from '../PlaceSwipeCard';
 
@@ -78,6 +78,8 @@ export function PlaceSwipeStep({
   const { user, isFavorited, toggleFavorite } = useAuth();
   const [cardStyle, setCardStyle] = useState<SwipeCardStyle>('static');
   const [sidebarTab, setSidebarTab] = useState<'mine' | 'leaderboard'>('mine');
+  const [activeCategoryTab, setActiveCategoryTab] = useState<string>('all');
+  const [adminCategoryNames, setAdminCategoryNames] = useState<string[]>([]);
   const [historyIds, setHistoryIds] = useState<string[]>([]);
   const [reviewPlaceId, setReviewPlaceId] = useState<string | null>(null);
   const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
@@ -87,11 +89,24 @@ export function PlaceSwipeStep({
   });
 
   useEffect(() => {
+    let active = true;
+    void fetchPublicCatalog().then((catalog) => {
+      if (active && catalog && catalog.categories.length > 0) {
+        setAdminCategoryNames(catalog.categories.map((c) => c.name));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const ids = room.places.map((p) => p.id);
     setDeckOrder(room.isDemo ? shuffleIds(ids) : ids);
     setReviewPlaceId(null);
     setHistoryIds([]);
     setExitDirection(null);
+    setActiveCategoryTab('all');
   }, [room.code, room.isDemo]);
 
   const budgetSummary = calculateBudgetSummary(room);
@@ -147,9 +162,58 @@ export function PlaceSwipeStep({
     return list;
   }, [room.places, deckOrder]);
 
+  const placeMatchesCategory = (place: (typeof orderedPlaces)[number], catName: string): boolean => {
+    const target = catName.trim().toLowerCase();
+    if (!target) return true;
+    if (place.category.trim().toLowerCase() === target) return true;
+    return Boolean(
+      place.categoryNames?.some((cn) => cn.trim().toLowerCase() === target)
+    );
+  };
+
+  const categoryTabs = useMemo(() => {
+    const counts = new Map<string, number>();
+    const orderedNames: string[] = [];
+    const seenLower = new Set<string>();
+
+    const registerName = (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (seenLower.has(lower)) return;
+      seenLower.add(lower);
+      orderedNames.push(clean);
+    };
+
+    for (const name of adminCategoryNames) registerName(name);
+    for (const name of room.activities || []) registerName(name);
+    for (const p of orderedPlaces) {
+      if (p.categoryNames && p.categoryNames.length > 0) {
+        p.categoryNames.forEach(registerName);
+      } else {
+        registerName(p.category);
+      }
+    }
+
+    for (const name of orderedNames) {
+      const matched = orderedPlaces.filter((p) => placeMatchesCategory(p, name)).length;
+      if (matched > 0) counts.set(name, matched);
+    }
+
+    return orderedNames
+      .filter((name) => (counts.get(name) ?? 0) > 0)
+      .map((name) => ({ name, count: counts.get(name) ?? 0 }));
+  }, [adminCategoryNames, room.activities, orderedPlaces]);
+
+  const filteredOrderedPlaces = useMemo(() => {
+    if (activeCategoryTab === 'all') return orderedPlaces;
+    return orderedPlaces.filter((p) => placeMatchesCategory(p, activeCategoryTab));
+  }, [orderedPlaces, activeCategoryTab]);
+
   const totalPlaces = orderedPlaces.length;
   const votedPlaces = orderedPlaces.filter((p) => Boolean(currentMember.placeVotes[p.id]));
-  const unvotedPlaces = orderedPlaces.filter((p) => !currentMember.placeVotes[p.id]);
+  const unvotedPlaces = filteredOrderedPlaces.filter((p) => !currentMember.placeVotes[p.id]);
+  const totalUnvotedCount = orderedPlaces.filter((p) => !currentMember.placeVotes[p.id]).length;
   const votedCount = votedPlaces.length;
 
   const activePlace = reviewPlaceId
@@ -302,6 +366,54 @@ export function PlaceSwipeStep({
         </div>
       )}
 
+      {/* Dynamic Category Filter Tabs (Synced with Admin Categories) */}
+      {categoryTabs.length > 1 && (
+        <div
+          role="tablist"
+          aria-label="Lọc theo loại hoạt động"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeCategoryTab === 'all'}
+            onClick={() => {
+              setActiveCategoryTab('all');
+              setReviewPlaceId(null);
+            }}
+            className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 ${
+              activeCategoryTab === 'all'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            Tất cả ({totalPlaces})
+          </button>
+          {categoryTabs.map((tab) => {
+            const selected = activeCategoryTab === tab.name;
+            return (
+              <button
+                key={tab.name}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setActiveCategoryTab(tab.name);
+                  setReviewPlaceId(null);
+                }}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 ${
+                  selected
+                    ? 'bg-orange-600 text-white border-orange-600'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                }`}
+              >
+                {tab.name} ({tab.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left: True Layered Stacked Swipe Deck */}
         <div className="lg:col-span-7 max-w-[430px] w-full mx-auto lg:mx-0 space-y-5">
@@ -423,16 +535,28 @@ export function PlaceSwipeStep({
                 <Check className="w-6 h-6" />
               </div>
               <h3 className="text-xl font-bold text-slate-900 font-display">
-                Đã quẹt xong {totalPlaces} quán
+                {activeCategoryTab !== 'all' && totalUnvotedCount > 0
+                  ? `Đã quẹt xong mục "${activeCategoryTab}"`
+                  : `Đã quẹt xong ${totalPlaces} quán`}
               </h3>
-              <button
-                type="button"
-                onClick={onNextStep}
-                className="min-h-[48px] px-6 py-3 rounded-2xl bg-orange-600 text-white font-semibold text-base inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all"
-              >
-                <span>Xem kết quả</span>
-                <ArrowRight className="w-5 h-5" />
-              </button>
+              {activeCategoryTab !== 'all' && totalUnvotedCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveCategoryTab('all')}
+                  className="min-h-[48px] px-6 py-3 rounded-2xl bg-orange-600 text-white font-semibold text-base inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all"
+                >
+                  <span>Xem tất cả ({totalUnvotedCount} còn lại)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onNextStep}
+                  className="min-h-[48px] px-6 py-3 rounded-2xl bg-orange-600 text-white font-semibold text-base inline-flex items-center justify-center gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all"
+                >
+                  <span>Xem kết quả</span>
+                  <ArrowRight className="w-5 h-5" />
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -34,6 +34,7 @@ import {
 import {
   deleteRealtimeRoomVote,
   generateUniqueRoomCode,
+  kickRealtimeRoomMember,
   setRealtimeMemberOnlineStatus,
   subscribeRealtimeRoomMembers,
   subscribeRealtimeRoomVotes,
@@ -56,9 +57,10 @@ import {
   RoomData,
   RoomFeatures,
   RoomFilters,
+  TimePeriod,
   TripPlannerData,
 } from './types/room';
-import { buildRoomDays, getEnabledSteps } from './utils/calculations';
+import { buildRoomDaysFromDates, getEnabledSteps } from './utils/calculations';
 import { initializeTripPlannerFromRoom } from './utils/tripPlanner';
 
 const STORAGE_KEY = 'chotkeo_prototype_rooms_v1';
@@ -260,6 +262,45 @@ export default function App() {
       }
     }
   }, [view.kind, rawActiveRoom]);
+
+  const enrolledInActiveRoomRef = useRef<string | null>(null);
+
+  // If a signed-in non-host participant is kicked by the host while viewing the room,
+  // exit gracefully with a polite notice once realtimeMembers drops their uid.
+  useEffect(() => {
+    if (view.kind !== 'room' || !rawActiveRoom || rawActiveRoom.isDemo || !user) {
+      enrolledInActiveRoomRef.current = null;
+      return;
+    }
+    const isRealHost =
+      rawActiveRoom.ownerId === user.uid || rawActiveRoom.hostId === user.uid;
+    if (isRealHost) {
+      enrolledInActiveRoomRef.current = null;
+      return;
+    }
+
+    const roomKey = `${rawActiveRoom.code}:${user.uid}`;
+    const isPresentInRealtime = realtimeMembers.some(
+      (rm) => rm.roomCode.toUpperCase() === rawActiveRoom.code.toUpperCase() && rm.uid === user.uid
+    );
+
+    if (isPresentInRealtime) {
+      enrolledInActiveRoomRef.current = roomKey;
+      return;
+    }
+
+    if (
+      enrolledInActiveRoomRef.current === roomKey &&
+      realtimeSyncStatus === 'live'
+    ) {
+      enrolledInActiveRoomRef.current = null;
+      setView({
+        kind: 'join',
+        prefillCode: rawActiveRoom.code,
+        errorReason: 'Bạn đã được chủ phòng mời rời khỏi phòng này.',
+      });
+    }
+  }, [view.kind, rawActiveRoom, user, realtimeMembers, realtimeSyncStatus]);
 
   // Merge Firestore realtime subcollections (members & votes) over the active non-demo room
   // so simultaneous swipes never overwrite each other and F5 reload restores exact progress.
@@ -894,8 +935,9 @@ export default function App() {
     tags?: string[];
     priceTier: NonNullable<RoomFilters['priceTier']>;
     maxPriceVnd?: number | null;
-    startDateIso: string;
-    numDays: number;
+    selectedDates: string[];
+    useTimeSlots: boolean;
+    timeSlots: TimePeriod[];
     features: RoomFeatures;
     enableTripPlanner: boolean;
     hostNickname: string;
@@ -969,7 +1011,9 @@ export default function App() {
       enableTimeStep: params.features.time,
       enableTripPlanner: params.enableTripPlanner,
       features: { ...params.features },
-      days: buildRoomDays(params.startDateIso, params.numDays),
+      days: buildRoomDaysFromDates(params.selectedDates),
+      useTimeSlots: params.useTimeSlots,
+      timeSlots: params.useTimeSlots ? params.timeSlots : undefined,
       places: matchedPlaces,
       members: [hostMember],
       isLocked: false,
@@ -1433,6 +1477,44 @@ export default function App() {
                   plannerTab: view.plannerTab,
                 });
               }
+            }}
+            onKickMember={async (targetMemberKey: string) => {
+              if (activeRoom.isDemo) return;
+              const isRealHost = Boolean(
+                user && (activeRoom.ownerId === user.uid || activeRoom.hostId === user.uid)
+              );
+              if (!isRealHost || !targetMemberKey || targetMemberKey === user?.uid) return;
+
+              await kickRealtimeRoomMember({
+                roomCode: activeRoom.code,
+                targetUid: targetMemberKey,
+              });
+
+              setRealtimeMembers((prev) =>
+                prev.filter(
+                  (rm) =>
+                    !(
+                      rm.roomCode.toUpperCase() === activeRoom.code.toUpperCase() &&
+                      rm.uid === targetMemberKey
+                    )
+                )
+              );
+              setRealtimeVotes((prev) =>
+                prev.filter(
+                  (rv) =>
+                    !(
+                      rv.roomCode.toUpperCase() === activeRoom.code.toUpperCase() &&
+                      rv.uid === targetMemberKey
+                    )
+                )
+              );
+
+              updateRoom(activeRoom.code, (room) => ({
+                ...room,
+                members: room.members.filter(
+                  (m) => m.userId !== targetMemberKey && m.id !== targetMemberKey
+                ),
+              }));
             }}
             onChangeStep={(step) =>
               setView({
