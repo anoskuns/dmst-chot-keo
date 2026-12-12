@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -139,6 +140,26 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function buildOptimisticProfile(firebaseUser: User, displayNameOverride?: string): UserProfile {
+  const isGoogle = firebaseUser.providerData?.some((p) => p.providerId === 'google.com');
+  const now = Date.now();
+  const fallbackName =
+    displayNameOverride?.trim() ||
+    firebaseUser.displayName?.trim() ||
+    (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Thành viên Chốt Kèo');
+
+  return {
+    uid: firebaseUser.uid,
+    displayName: fallbackName,
+    email: firebaseUser.email || '',
+    photoURL: firebaseUser.photoURL || '',
+    bio: '',
+    authProvider: isGoogle ? 'google' : 'password',
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -146,6 +167,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [roomHistory, setRoomHistory] = useState<UserRoomHistoryEntry[]>([]);
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
+  const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
+
+  const ensureProfileDeduped = useCallback(
+    (firebaseUser: User, displayNameOverride?: string): Promise<UserProfile> => {
+      const existing = ensureProfileInFlightRef.current.get(firebaseUser.uid);
+      if (existing) return existing;
+
+      const promise = ensureUserProfile(firebaseUser, displayNameOverride).finally(() => {
+        ensureProfileInFlightRef.current.delete(firebaseUser.uid);
+      });
+      ensureProfileInFlightRef.current.set(firebaseUser.uid, promise);
+      return promise;
+    },
+    []
+  );
 
   useEffect(() => {
     if (!auth) {
@@ -160,7 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void getRedirectResult(auth)
       .then((result) => {
         if (!cancelled && result?.user) {
-          void ensureUserProfile(result.user).catch(() => {
+          void ensureProfileDeduped(result.user).catch(() => {
             // Handled via onAuthStateChanged subscription
           });
         }
@@ -178,6 +214,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setTrips([]);
         setRoomHistory([]);
         setFavorites([]);
+      } else {
+        setProfile((prev) =>
+          prev?.uid === firebaseUser.uid ? prev : buildOptimisticProfile(firebaseUser)
+        );
       }
     });
 
@@ -185,38 +225,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       unsub();
     };
-  }, []);
+  }, [ensureProfileDeduped]);
 
   useEffect(() => {
     if (!authReady || !user || !isFirebaseReady) return;
     let active = true;
-    let unsubProfile: (() => void) | null = null;
-    let unsubTrips: (() => void) | null = null;
-    let unsubHistory: (() => void) | null = null;
-    let unsubFavs: (() => void) | null = null;
 
-    ensureUserProfile(user)
-      .then((initialProfile) => {
-        if (!active) return;
-        setProfile(initialProfile);
-        unsubProfile = subscribeUserProfile(user.uid, (next) => {
-          if (active && next) setProfile(next);
-        });
-        unsubTrips = subscribeUserTrips(user.uid, (next) => {
-          if (active) setTrips(next);
-        });
-        unsubHistory = subscribeUserRoomHistory(
-          user.uid,
-          (next) => {
-            if (active) setRoomHistory(next);
-          },
-          () => {
-            // Silently ignore if rules/index not yet deployed
-          }
-        );
-        unsubFavs = subscribeUserFavorites(user.uid, (next) => {
-          if (active) setFavorites(next);
-        });
+    // Populate optimistic profile immediately & attach realtime listeners in parallel
+    // so UI never stalls waiting for a cold Firestore profile round-trip.
+    setProfile((prev) => (prev?.uid === user.uid ? prev : buildOptimisticProfile(user)));
+
+    const unsubProfile = subscribeUserProfile(user.uid, (next) => {
+      if (active && next) setProfile(next);
+    });
+    const unsubTrips = subscribeUserTrips(user.uid, (next) => {
+      if (active) setTrips(next);
+    });
+    const unsubHistory = subscribeUserRoomHistory(
+      user.uid,
+      (next) => {
+        if (active) setRoomHistory(next);
+      },
+      () => {
+        // Silently ignore if rules/index not yet deployed
+      }
+    );
+    const unsubFavs = subscribeUserFavorites(user.uid, (next) => {
+      if (active) setFavorites(next);
+    });
+
+    void ensureProfileDeduped(user)
+      .then((ensured) => {
+        if (active) setProfile(ensured);
       })
       .catch((err) => {
         console.error('Failed to initialize user profile:', err);
@@ -224,12 +264,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       active = false;
-      unsubProfile?.();
-      unsubTrips?.();
-      unsubHistory?.();
-      unsubFavs?.();
+      unsubProfile();
+      unsubTrips();
+      unsubHistory();
+      unsubFavs();
     };
-  }, [authReady, user]);
+  }, [authReady, user, ensureProfileDeduped]);
 
   const signInWithGoogle = useCallback(
     async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
@@ -246,7 +286,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       try {
         const cred = await signInWithPopup(auth, googleProvider);
-        await ensureUserProfile(cred.user);
+        // Apply immediate local auth state so modal closes instantly without waiting for Firestore
+        setUser(cred.user);
+        setProfile((prev) =>
+          prev?.uid === cred.user.uid ? prev : buildOptimisticProfile(cred.user)
+        );
+        void ensureProfileDeduped(cred.user).catch(() => {
+          // Background profile sync retries automatically in AuthProvider effect
+        });
         return 'popup';
       } catch (err) {
         const code =
@@ -264,14 +311,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    []
+    [ensureProfileDeduped]
   );
 
-  const signInWithEmail = useCallback(async (email: string, password: string) => {
-    if (!auth) throw new Error('Firebase chưa được cấu hình.');
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    await ensureUserProfile(cred.user);
-  }, []);
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      if (!auth) throw new Error('Firebase chưa được cấu hình.');
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      setUser(cred.user);
+      setProfile((prev) =>
+        prev?.uid === cred.user.uid ? prev : buildOptimisticProfile(cred.user)
+      );
+      void ensureProfileDeduped(cred.user).catch(() => {
+        // Background profile sync
+      });
+    },
+    [ensureProfileDeduped]
+  );
 
   const signUpWithEmail = useCallback(
     async (displayName: string, email: string, password: string) => {
@@ -281,9 +337,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cleanName) {
         await updateProfile(cred.user, { displayName: cleanName });
       }
-      await ensureUserProfile(cred.user, cleanName);
+      setUser(cred.user);
+      setProfile(buildOptimisticProfile(cred.user, cleanName));
+      void ensureProfileDeduped(cred.user, cleanName).catch(() => {
+        // Background profile sync
+      });
     },
-    []
+    [ensureProfileDeduped]
   );
 
   const sendPasswordReset = useCallback(async (email: string) => {

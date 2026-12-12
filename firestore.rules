@@ -51,6 +51,13 @@ rules_version = '2';
 //   - roomCode: string (immutable), placeId: string (immutable), uid: string (immutable)
 //   - displayName: string (1..80), photoURL: string (<= 600)
 //   - vote: 'like' | 'skip', updatedAt: timestamp
+//
+// Subcollection: /rooms/{roomCode}/messages/{messageId} (Enrolled-Member / Host Realtime Chat; Immutable)
+//   - roomCode: string (2..32, immutable, == roomCode)
+//   - uid: string (immutable, == request.auth.uid)
+//   - displayName: string (1..80), photoURL: string (<= 600)
+//   - text: string (1..400), createdAt: timestamp (immutable, == request.time on create)
+//   - Open while parent room status == 'active' (including locked/completed phases); immutable (no update)
 // ===============================================================
 
 service cloud.firestore {
@@ -121,6 +128,11 @@ service cloud.firestore {
     function roomIsOpenForVoting(roomCode) {
       return roomExists(roomCode) &&
         roomDataIsOpen(get(/databases/$(database)/documents/rooms/$(roomCode)).data);
+    }
+
+    function roomIsActive(roomCode) {
+      return roomExists(roomCode) &&
+        get(/databases/$(database)/documents/rooms/$(roomCode)).data.status == 'active';
     }
 
     function isValidStringList(arr, maxLen) {
@@ -347,6 +359,21 @@ service cloud.firestore {
         data.photoURL is string && data.photoURL.size() <= 600 &&
         data.vote in ['like', 'skip'] &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMessage(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode', 'uid', 'displayName', 'photoURL', 'text', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode', 'uid', 'displayName', 'photoURL', 'text', 'createdAt'
+        ]) &&
+        data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 2 && data.roomCode.size() <= 32 && isValidId(data.roomCode) &&
+        data.uid is string && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 600 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 400 &&
+        data.createdAt is timestamp;
     }
 
     // --- Collection: /users/{userId} (Strict PII Isolation) ---
@@ -588,6 +615,39 @@ service cloud.firestore {
             (isRoomMember(roomCode) &&
               existing().uid == request.auth.uid &&
               roomIsOpenForVoting(roomCode)) ||
+            isRoomOwner(roomCode)
+          );
+      }
+
+      // --- Subcollection: /rooms/{roomCode}/messages/{messageId} ---
+      match /messages/{messageId} {
+        allow get: if isAuthenticatedUser() &&
+          isValidId(roomCode) &&
+          isValidId(messageId) &&
+          roomExists(roomCode) &&
+          (isRoomMember(roomCode) || isRoomOwner(roomCode));
+
+        allow list: if isAuthenticatedUser() &&
+          isValidId(roomCode) &&
+          roomExists(roomCode) &&
+          (isRoomMember(roomCode) || isRoomOwner(roomCode));
+
+        allow create: if isAuthenticatedUser() &&
+          isValidId(roomCode) &&
+          isValidId(messageId) &&
+          (isRoomMember(roomCode) || isRoomOwner(roomCode)) &&
+          roomIsActive(roomCode) &&
+          isValidRoomMessage(incoming(), roomCode) &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isAuthenticatedUser() &&
+          isValidId(roomCode) &&
+          isValidId(messageId) &&
+          roomExists(roomCode) &&
+          (
+            (isRoomMember(roomCode) && existing().uid == request.auth.uid) ||
             isRoomOwner(roomCode)
           );
       }

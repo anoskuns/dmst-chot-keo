@@ -77,7 +77,7 @@ export function getStepLabel(step: RoomStepId): string {
     case 'time':
       return 'Chọn thời gian';
     case 'budget':
-      return 'Ngân sách riêng tư';
+      return 'Ngân sách của bạn';
     case 'places':
       return 'Bình chọn địa điểm';
     case 'results':

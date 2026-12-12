@@ -97,11 +97,11 @@ export function PrivateBudgetStep({
       {/* Header */}
       <div className="space-y-1">
         <p className="text-xs font-semibold text-orange-600">
-          Bước {stepNumber} · Ngân sách riêng tư · Dựa trên {budgetSummary.submittedCount}/
+          Bước {stepNumber} · Ngân sách của bạn · Dựa trên {budgetSummary.submittedCount}/
           {budgetSummary.totalMembers} phản hồi
         </p>
         <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-          Mức chi tối đa của bạn
+          Ngân sách của bạn
         </h2>
       </div>
 
@@ -121,7 +121,7 @@ export function PrivateBudgetStep({
         >
           <BudgetSliderInput
             id="budget-vnd"
-            label="Ngân sách tối đa của riêng bạn (VND/người)"
+            label="Mức chi tối đa của bạn (VND/người)"
             valueVnd={currentMember.privateBudgetVnd}
             rawInput={rawInput}
             disabled={room.isLocked}
@@ -210,8 +210,8 @@ export function PrivateBudgetStep({
         </div>
       </div>
 
-      {/* Step Navigation */}
-      <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 pt-1">
+      {/* Step Navigation (Desktop only; Mobile uses fixed bottom app bar) */}
+      <div className="hidden sm:flex sm:items-center justify-between gap-3 pt-1">
         {onPrevStep && prevStepLabel ? (
           <button
             type="button"

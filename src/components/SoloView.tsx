@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -50,23 +50,20 @@ interface SoloViewProps {
 
 const ACTIVITIES: ActivityType[] = ['Ăn uống', 'Cà phê', 'Vui chơi', 'Dã ngoại/khác'];
 
-const QUICK_TAGS: Array<{ label: string; text: string; activities: ActivityType[] }> = [
-  { label: 'Cà phê chill', text: 'Cà phê sân vườn yên tĩnh', activities: ['Cà phê'] },
-  { label: 'Ăn ốc / lẩu', text: 'Ốc bơ tỏi hoặc lẩu bò', activities: ['Ăn uống'] },
-  { label: 'Rooftop', text: 'Rooftop ngắm hoàng hôn acoustic', activities: ['Cà phê', 'Vui chơi'] },
-  { label: 'Vui chơi', text: 'Boardgame hoặc workshop vẽ', activities: ['Vui chơi'] },
-];
-
 export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
   const { user, isFavorited, toggleFavorite } = useAuth();
   const [stage, setStage] = useState<'input' | 'swipe'>('input');
   const [desire, setDesire] = useState('');
-  const [area, setArea] = useState('Gần KTX Khu A');
+  const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
+  const [areaNotice, setAreaNotice] = useState('');
+  const [areaError, setAreaError] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống', 'Cà phê']);
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [budgetVnd, setBudgetVnd] = useState<number>(250_000);
   const [rawBudgetInput, setRawBudgetInput] = useState<string>('250.000');
   const [budgetError, setBudgetError] = useState('');
+
+  const areaSectionRef = useRef<HTMLDivElement | null>(null);
+  const budgetSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [recommendedPlaces, setRecommendedPlaces] = useState<PlaceOption[]>([]);
   const [likedPlaces, setLikedPlaces] = useState<PlaceOption[]>([]);
@@ -94,7 +91,26 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     catalog && catalog.categories.length > 0
       ? catalog.categories.map((c) => c.name)
       : ACTIVITIES;
-  const tagOptions = catalog?.tags ?? [];
+  const combinedAreaLabel = useMemo(() => selectedAreas.join(' · '), [selectedAreas]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [stage]);
+
+  const handleToggleArea = (preset: string) => {
+    setAreaNotice('');
+    if (areaError) setAreaError('');
+    setSelectedAreas((prev) => {
+      if (prev.includes(preset)) {
+        return prev.filter((item) => item !== preset);
+      }
+      if (prev.length >= 2) {
+        setAreaNotice('Chỉ chọn tối đa 2 khu vực. Bỏ chọn 1 khu vực nếu muốn đổi.');
+        return prev;
+      }
+      return [...prev, preset];
+    });
+  };
 
   const toggleActivity = (item: ActivityType) => {
     setActivities((prev) =>
@@ -106,25 +122,21 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     );
   };
 
-  const toggleTag = (tagName: string) => {
-    setSelectedTags((prev) =>
-      prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
-    );
-  };
-
   const drawShuffledDeck = (targetBudget: number, keepLiked: boolean) => {
     const excludeBaseIds = keepLiked
       ? recommendedPlaces.map((p) => p.id.replace(/^solo-/, '').split('-').slice(0, -2).join('-'))
       : [];
+
+    const activeAreaText = combinedAreaLabel || areaPresets[0] || 'Quận 1';
 
     const liveMatches = catalog
       ? selectCatalogPlacesForSolo(
           catalog.places,
           {
             desire: desire.trim(),
-            area: area.trim() || 'Quận 1',
+            area: activeAreaText,
             activities,
-            tags: selectedTags,
+            tags: [],
             maxBudgetVnd: targetBudget,
           },
           Number.POSITIVE_INFINITY
@@ -138,7 +150,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     } else {
       const { places: fallbackPlaces } = buildPlacesForSolo({
         desire: desire.trim(),
-        area: area.trim() || 'Quận 1',
+        area: activeAreaText,
         activities,
         maxBudgetVnd: targetBudget,
         excludeIds: excludeBaseIds,
@@ -157,11 +169,29 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
 
   const handleGenerate = (e: FormEvent) => {
     e.preventDefault();
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (selectedAreas.length === 0) {
+      setAreaError('Chọn ít nhất 1 khu vực (tối đa 2).');
+      areaSectionRef.current?.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      });
+      return;
+    }
+
     const parsedBudget = parseVndInput(rawBudgetInput) || budgetVnd;
     if (parsedBudget < MIN_BUDGET_VND || parsedBudget > MAX_BUDGET_VND) {
       setBudgetError('Mức chi từ 50.000 ₫ đến 100.000.000 ₫.');
+      budgetSectionRef.current?.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      });
       return;
     }
+    setAreaError('');
     setBudgetError('');
     setBudgetVnd(parsedBudget);
     drawShuffledDeck(parsedBudget, false);
@@ -219,6 +249,17 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
     if (place.priceMin <= budgetVnd) return 'stretch';
     return 'over';
   };
+
+  // Preload the next 2 upcoming card images for zero-stutter mobile swiping
+  useEffect(() => {
+    if (stage !== 'swipe') return;
+    for (const nextPlace of upcomingStack) {
+      if (nextPlace.imageUrl) {
+        const img = new Image();
+        img.src = nextPlace.imageUrl;
+      }
+    }
+  }, [stage, upcomingStack]);
 
   // Track real place_impression when viewing a Supabase place in Solo swipe mode
   useEffect(() => {
@@ -286,7 +327,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
 
   const handleCopySoloPlan = async () => {
     const names = likedPlaces.map((p) => `${p.name} (${p.area})`).join(', ');
-    const summary = `Đi cá nhân (${area || 'Quận 1'}) | ≤ ${formatVnd(
+    const summary = `Đi cá nhân (${combinedAreaLabel || 'Quận 1'}) | ≤ ${formatVnd(
       budgetVnd
     )} | Đã chọn: ${names}`;
     const res = await copyToClipboard(summary);
@@ -313,7 +354,10 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
               Bạn muốn đi đâu?
             </h1>
 
-            <div className="space-y-2.5">
+            <div className="space-y-1.5">
+              <label htmlFor="solo-desire" className="block text-sm font-semibold text-slate-900">
+                Mong muốn <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
+              </label>
               <input
                 id="solo-desire"
                 type="text"
@@ -321,58 +365,59 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                 onChange={(e) => setDesire(e.target.value)}
                 placeholder="Ví dụ: Ăn ốc, cà phê sân vườn, rooftop..."
                 aria-label="Mong muốn đi đâu"
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl border border-slate-300 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500"
-              />
-              <div className="flex flex-wrap gap-2">
-                {QUICK_TAGS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => {
-                      setDesire(preset.text);
-                      setActivities(preset.activities);
-                    }}
-                    className="min-h-[36px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-orange-50 text-xs font-semibold text-slate-700 hover:text-orange-700 transition-colors"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Area with 7 Requested Quick Presets */}
-            <div className="space-y-2">
-              <label htmlFor="solo-area" className="block text-sm font-semibold text-slate-900">
-                Khu vực
-              </label>
-              <input
-                id="solo-area"
-                type="text"
-                value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="Chọn nhanh bên dưới hoặc nhập khu vực..."
                 className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
+            </div>
+
+            {/* Area Presets Only — Max 2 Selection (Synced with CreateRoomView, Dark-Mode Safe) */}
+            <div
+              ref={areaSectionRef}
+              className={`space-y-2.5 scroll-mt-24 rounded-2xl transition-colors ${
+                areaError ? 'bg-rose-50/60 ring-1 ring-rose-300 p-3 -mx-3' : ''
+              }`}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="block text-sm font-semibold text-slate-900">
+                  Khu vực <span className="text-rose-600">*</span>
+                </span>
+                <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
+                  Đã chọn {selectedAreas.length}/2
+                </span>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {areaPresets.map((preset) => {
-                  const selected = area.trim().toLowerCase() === preset.toLowerCase();
+                  const selected = selectedAreas.includes(preset);
+                  const maxedOut = !selected && selectedAreas.length >= 2;
                   return (
                     <button
                       key={preset}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => setArea(preset)}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
+                      onClick={() => handleToggleArea(preset)}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-1 ${
                         selected
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-sm shadow-orange-600/20'
+                          : maxedOut
+                            ? 'bg-slate-50 text-slate-400 border-slate-200 hover:border-orange-200 hover:text-slate-600'
+                            : 'bg-white text-slate-800 border-slate-300 hover:bg-orange-50 hover:border-orange-300 hover:text-orange-700'
                       }`}
                     >
-                      {preset}
+                      {selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                      <span>{preset}</span>
                     </button>
                   );
                 })}
               </div>
+              {areaNotice && (
+                <p className="text-xs font-medium text-amber-800" role="status">
+                  {areaNotice}
+                </p>
+              )}
+              {areaError && (
+                <p className="text-xs font-medium text-rose-600" role="alert">
+                  {areaError}
+                </p>
+              )}
             </div>
 
             {/* Activity Categories (Synced from Admin CMS) */}
@@ -387,13 +432,13 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                       type="button"
                       aria-pressed={active}
                       onClick={() => toggleActivity(item)}
-                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                         active
                           ? 'bg-orange-600 text-white border-orange-600'
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      {active && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
                       <span>{item}</span>
                     </button>
                   );
@@ -401,55 +446,28 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
               </div>
             </div>
 
-            {/* Dynamic Tags from Admin CMS */}
-            {tagOptions.length > 0 && (
-              <div className="space-y-2">
-                <span className="block text-sm font-semibold text-slate-900">
-                  Tags gợi ý <span className="text-xs font-normal text-slate-400">(tùy chọn)</span>
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {tagOptions.map((tag) => {
-                    const active = selectedTags.includes(tag.name);
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => toggleTag(tag.name)}
-                        className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
-                          active
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
-                        }`}
-                      >
-                        #{tag.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <BudgetSliderInput
-              id="solo-budget"
-              label="Mức chi tối đa"
-              valueVnd={budgetVnd}
-              rawInput={rawBudgetInput}
-              error={budgetError}
-              onChangeAmount={(amt, formatted) => {
-                setBudgetVnd(amt);
-                setRawBudgetInput(formatted);
-                setBudgetError('');
-              }}
-              onChangeRawInput={(formatted) => {
-                setRawBudgetInput(formatted);
-                const parsed = parseVndInput(formatted);
-                if (parsed >= MIN_BUDGET_VND && parsed <= MAX_BUDGET_VND) {
-                  setBudgetVnd(parsed);
+            <div ref={budgetSectionRef} className="scroll-mt-24">
+              <BudgetSliderInput
+                id="solo-budget"
+                label="Mức chi tối đa"
+                valueVnd={budgetVnd}
+                rawInput={rawBudgetInput}
+                error={budgetError}
+                onChangeAmount={(amt, formatted) => {
+                  setBudgetVnd(amt);
+                  setRawBudgetInput(formatted);
                   setBudgetError('');
-                }
-              }}
-            />
+                }}
+                onChangeRawInput={(formatted) => {
+                  setRawBudgetInput(formatted);
+                  const parsed = parseVndInput(formatted);
+                  if (parsed >= MIN_BUDGET_VND && parsed <= MAX_BUDGET_VND) {
+                    setBudgetVnd(parsed);
+                    setBudgetError('');
+                  }
+                }}
+              />
+            </div>
 
             <button
               type="submit"
@@ -466,7 +484,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-xs font-mono font-semibold text-orange-600 tabular-nums">
-                {area || 'Quận 1'} · ≤ {formatVnd(budgetVnd)}
+                {combinedAreaLabel || 'Quận 1'} · ≤ {formatVnd(budgetVnd)}
               </p>
               <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 font-display">
                 {desire.trim() || activities.join(' · ')}
@@ -608,7 +626,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
                       })}
 
                     <div className="relative z-10">
-                      <AnimatePresence mode="wait" custom={exitDirection}>
+                      <AnimatePresence mode="popLayout" initial={false} custom={exitDirection}>
                         <PlaceSwipeCard
                           key={`${activePlace.id}-${cardStyle}`}
                           place={activePlace}

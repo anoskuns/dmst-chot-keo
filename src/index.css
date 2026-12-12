@@ -12,12 +12,19 @@
 @layer base {
   html, body {
     overflow-x: clip;
+    overscroll-behavior-y: none;
   }
 
   html {
     font-family: var(--font-sans);
+    color-scheme: light;
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  button, a, [role="button"] {
+    touch-action: manipulation;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -27,6 +34,20 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Hide scrollbars cleanly on horizontal mobile tab/chip rails */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-area bottom padding helper for iOS Home Indicator */
+.pb-safe {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
 }
 
 @media (prefers-reduced-motion: reduce) {

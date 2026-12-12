@@ -190,8 +190,8 @@ export function TimeHeatmapStep({
                 gridTemplateColumns: `minmax(102px, 128px) repeat(${room.days.length}, minmax(74px, 1fr))`,
               }}
             >
-              {/* Corner Cell */}
-              <div className="flex items-end pb-2 text-xs font-semibold text-slate-500">
+              {/* Corner Cell (Sticky Left on Mobile Horizontal Scroll) */}
+              <div className="sticky left-0 z-10 bg-white flex items-end pb-2 pr-2 text-xs font-semibold text-slate-500">
                 Khung giờ
               </div>
 
@@ -206,8 +206,8 @@ export function TimeHeatmapStep({
               {/* Period Rows */}
               {activePeriods.map((period) => (
                 <div key={period.id} className="contents">
-                  {/* Row label */}
-                  <div className="flex flex-col justify-center pr-2 py-1">
+                  {/* Row label (Sticky Left on Mobile Horizontal Scroll) */}
+                  <div className="sticky left-0 z-10 bg-white flex flex-col justify-center pr-2 py-1 border-r border-slate-100/80">
                     <span className="text-sm font-bold text-slate-900">{period.label}</span>
                     {period.range && (
                       <span className="text-[11px] font-mono text-slate-500 tabular-nums">
@@ -339,8 +339,8 @@ export function TimeHeatmapStep({
         )}
       </div>
 
-      {/* Step Footer CTA */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+      {/* Step Footer CTA (Desktop only; Mobile uses fixed bottom app bar) */}
+      <div className="hidden sm:flex sm:items-center justify-between gap-3 pt-1">
         <p className="text-sm text-slate-600">
           {myCount > 0 ? (
             <>

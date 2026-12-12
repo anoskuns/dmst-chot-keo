@@ -1,4 +1,4 @@
-import { FormEvent, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   Backpack,
   CalendarDays,
@@ -9,6 +9,7 @@ import {
   Eye,
   FileDown,
   MessageSquarePlus,
+  MoreHorizontal,
   Pencil,
   Unlock,
   Wallet,
@@ -44,21 +45,21 @@ interface TripPlannerWorkspaceProps {
 }
 
 const PLANNER_TABS: Array<{
-  id: PlannerTabId;
+  id: 'itinerary' | 'expenses' | 'packing';
+  stepNum: string;
   label: string;
   icon: typeof CalendarDays;
 }> = [
-  { id: 'itinerary', label: 'Lịch trình', icon: CalendarDays },
-  { id: 'packing', label: 'Hành trang', icon: Backpack },
-  { id: 'expenses', label: 'Chi phí', icon: Wallet },
-  { id: 'tasks', label: 'Phân công', icon: ClipboardList },
+  { id: 'itinerary', stepNum: '1', label: 'Lịch trình', icon: CalendarDays },
+  { id: 'expenses', stepNum: '2', label: 'Chi phí', icon: Wallet },
+  { id: 'packing', stepNum: '3', label: 'Chuẩn bị', icon: Backpack },
 ];
 
 const TAB_LABELS: Record<PlannerTabId, string> = {
   itinerary: 'Lịch trình',
-  packing: 'Hành trang',
+  packing: 'Chuẩn bị (Đồ mang)',
   expenses: 'Chi phí',
-  tasks: 'Phân công',
+  tasks: 'Chuẩn bị (Phân công)',
 };
 
 export function TripPlannerWorkspace({
@@ -75,8 +76,32 @@ export function TripPlannerWorkspace({
   const [viewMode, setViewMode] = useState<'setup' | 'summary'>(() =>
     planner.isFinalized ? 'summary' : 'setup'
   );
+  const [prepSubTab, setPrepSubTab] = useState<'packing' | 'tasks'>(() =>
+    activeTab === 'tasks' ? 'tasks' : 'packing'
+  );
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string>('');
   const [pdfNotice, setPdfNotice] = useState<string>('');
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (activeTab === 'tasks') setPrepSubTab('tasks');
+    else if (activeTab === 'packing') setPrepSubTab('packing');
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showMoreMenu]);
+
+  const effectiveMainTab: 'itinerary' | 'expenses' | 'packing' =
+    activeTab === 'tasks' ? 'packing' : activeTab;
 
   // Edit trip metadata modal (Host only)
   const [showEditTripModal, setShowEditTripModal] = useState(false);
@@ -280,75 +305,25 @@ export function TripPlannerWorkspace({
               </div>
             </div>
 
-            {/* Clean Primary Action Toolbar */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Compact Mobile-First Action Bar: 2 Main Buttons + Clean "..." Menu */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setViewMode('summary');
                   scrollToWorkspaceTop();
                 }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl border bg-white border-slate-300 text-slate-800 hover:bg-slate-50 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                className="flex-1 sm:flex-initial min-h-[40px] px-3.5 py-2 rounded-xl border bg-white border-slate-300 text-slate-800 hover:bg-slate-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <Eye className="w-4 h-4 shrink-0" />
-                <span>Xem kết quả</span>
+                <span>Xem tổng hợp</span>
               </button>
 
-              {isHost && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditTitle(planner.tripTitle);
-                    setEditArea(planner.area);
-                    setEditDeparture(planner.departureDateIso);
-                    setEditNumDays(planner.numDays);
-                    setShowEditTripModal(true);
-                  }}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Pencil className="w-4 h-4 shrink-0" />
-                  <span>Sửa</span>
-                </button>
-              )}
-
-              {!isHost && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProposalSection(activeTab);
-                    setShowProposalModal(true);
-                  }}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 text-orange-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <MessageSquarePlus className="w-4 h-4 shrink-0" />
-                  <span>Đề xuất</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleCopySummary}
-                aria-label="Sao chép tóm tắt"
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Copy className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">Sao chép</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportPdf}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <FileDown className="w-4 h-4 shrink-0" />
-                <span>PDF</span>
-              </button>
-
-              {isHost && (
+              {isHost ? (
                 <button
                   type="button"
                   onClick={handleToggleFinalize}
-                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     planner.isFinalized
                       ? 'bg-amber-100 hover:bg-amber-200 text-amber-950'
                       : 'bg-emerald-700 hover:bg-emerald-800 text-white'
@@ -366,7 +341,76 @@ export function TripPlannerWorkspace({
                     </>
                   )}
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProposalSection(activeTab);
+                    setShowProposalModal(true);
+                  }}
+                  className="flex-1 sm:flex-initial min-h-[40px] px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 text-orange-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <MessageSquarePlus className="w-4 h-4 shrink-0" />
+                  <span>Đề xuất</span>
+                </button>
               )}
+
+              {/* Overflow Menu for Secondary Actions (Edit Meta / Copy / PDF) */}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowMoreMenu((prev) => !prev)}
+                  aria-label="Tùy chọn khác"
+                  aria-expanded={showMoreMenu}
+                  className="w-10 h-10 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center shrink-0"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
+
+                {showMoreMenu && (
+                  <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-white border border-slate-200 shadow-lg py-1.5 z-30">
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          setEditTitle(planner.tripTitle);
+                          setEditArea(planner.area);
+                          setEditDeparture(planner.departureDateIso);
+                          setEditNumDays(planner.numDays);
+                          setShowEditTripModal(true);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-2"
+                      >
+                        <Pencil className="w-4 h-4 text-slate-500" />
+                        <span>Sửa thông tin chuyến</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        void handleCopySummary();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-2"
+                    >
+                      <Copy className="w-4 h-4 text-slate-500" />
+                      <span>Sao chép tóm tắt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        handleExportPdf();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-2"
+                    >
+                      <FileDown className="w-4 h-4 text-slate-500" />
+                      <span>Xuất bản in PDF</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -376,23 +420,21 @@ export function TripPlannerWorkspace({
             </p>
           )}
 
-          {/* 4 Planning Tabs */}
+          {/* 3 Clear Sequential Tabs */}
           <div
             role="tablist"
             aria-label="Các mục trong Trip Planner"
-            className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
+            className="grid grid-cols-3 items-center gap-1 p-1 bg-slate-100 rounded-xl"
           >
             {PLANNER_TABS.map((tab) => {
               const Icon = tab.icon;
-              const active = activeTab === tab.id;
+              const active = effectiveMainTab === tab.id;
               const countText =
                 tab.id === 'itinerary'
                   ? `${planner.itinerary.length}`
-                  : tab.id === 'packing'
-                    ? `${packedDone}/${planner.packingList.length}`
-                    : tab.id === 'expenses'
-                      ? `${planner.expenses.length}`
-                      : `${tasksDone}/${planner.tasks.length}`;
+                  : tab.id === 'expenses'
+                    ? `${planner.expenses.length}`
+                    : `${packedDone + tasksDone}/${planner.packingList.length + planner.tasks.length}`;
 
               return (
                 <button
@@ -401,17 +443,21 @@ export function TripPlannerWorkspace({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onChangeTab(tab.id)}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[42px] px-2 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${active ? 'text-orange-600' : 'text-slate-400'}`}
+                    className={`w-4 h-4 shrink-0 hidden sm:block ${
+                      active ? 'text-orange-600' : 'text-slate-400'
+                    }`}
                   />
-                  <span>{tab.label}</span>
-                  <span className="font-mono text-[11px] opacity-70 tabular-nums">
+                  <span>
+                    {tab.stepNum}. {tab.label}
+                  </span>
+                  <span className="font-mono text-[11px] opacity-65 tabular-nums hidden xs:inline">
                     {countText}
                   </span>
                 </button>
@@ -501,7 +547,7 @@ export function TripPlannerWorkspace({
         />
       ) : (
         <>
-          {activeTab === 'itinerary' && (
+          {effectiveMainTab === 'itinerary' && (
             <ItineraryTab
               room={room}
               planner={planner}
@@ -511,17 +557,7 @@ export function TripPlannerWorkspace({
             />
           )}
 
-          {activeTab === 'packing' && (
-            <PackingTab
-              room={room}
-              planner={planner}
-              currentMember={currentMember}
-              canEditStructure={isHost}
-              onUpdatePlanner={onUpdatePlanner}
-            />
-          )}
-
-          {activeTab === 'expenses' && (
+          {effectiveMainTab === 'expenses' && (
             <ExpensesTab
               room={room}
               planner={planner}
@@ -531,14 +567,66 @@ export function TripPlannerWorkspace({
             />
           )}
 
-          {activeTab === 'tasks' && (
-            <TasksTab
-              room={room}
-              planner={planner}
-              currentMember={currentMember}
-              isHost={isHost}
-              onUpdatePlanner={onUpdatePlanner}
-            />
+          {effectiveMainTab === 'packing' && (
+            <div className="space-y-4">
+              {/* Unified Prep Sub-Switcher: Packing List + Group Tasks */}
+              <div className="flex items-center gap-2 bg-white rounded-2xl border border-slate-200 p-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrepSubTab('packing');
+                    onChangeTab('packing');
+                  }}
+                  className={`flex-1 min-h-[40px] px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    prepSubTab === 'packing'
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Backpack className="w-4 h-4 shrink-0" />
+                  <span>Đồ cần mang</span>
+                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                    {packedDone}/{planner.packingList.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrepSubTab('tasks');
+                    onChangeTab('tasks');
+                  }}
+                  className={`flex-1 min-h-[40px] px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    prepSubTab === 'tasks'
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <ClipboardList className="w-4 h-4 shrink-0" />
+                  <span>Phân công</span>
+                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                    {tasksDone}/{planner.tasks.length}
+                  </span>
+                </button>
+              </div>
+
+              {prepSubTab === 'packing' ? (
+                <PackingTab
+                  room={room}
+                  planner={planner}
+                  currentMember={currentMember}
+                  canEditStructure={isHost}
+                  onUpdatePlanner={onUpdatePlanner}
+                />
+              ) : (
+                <TasksTab
+                  room={room}
+                  planner={planner}
+                  currentMember={currentMember}
+                  isHost={isHost}
+                  onUpdatePlanner={onUpdatePlanner}
+                />
+              )}
+            </div>
           )}
         </>
       )}
@@ -670,9 +758,9 @@ export function TripPlannerWorkspace({
                   onChange={(e) => setProposalSection(e.target.value as PlannerTabId)}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
                 >
-                  {PLANNER_TABS.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
+                  {(Object.keys(TAB_LABELS) as PlannerTabId[]).map((tabId) => (
+                    <option key={tabId} value={tabId}>
+                      {TAB_LABELS[tabId]}
                     </option>
                   ))}
                 </select>

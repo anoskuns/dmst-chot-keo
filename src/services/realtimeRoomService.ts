@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -18,6 +19,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   PlaceVoteValue,
   RealtimeRoomMember,
+  RealtimeRoomMessage,
   RealtimeRoomVote,
   RoomData,
   RoomPhase,
@@ -455,6 +457,114 @@ export function subscribeRealtimeRoomVotes(
       }
     }
   );
+}
+
+/**
+ * Subscribes to the latest 100 realtime chat messages under rooms/{roomCode}/messages,
+ * returned in chronological order (oldest -> newest).
+ */
+export function subscribeRealtimeRoomMessages(
+  roomCode: string,
+  onData: (messages: RealtimeRoomMessage[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return NOOP_UNSUBSCRIBE;
+  const code = sanitizeDocId(roomCode.toUpperCase());
+  const path = `rooms/${code}/messages`;
+  const q = query(
+    collection(db, 'rooms', code, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: RealtimeRoomMessage[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            roomCode: String(d.roomCode || code),
+            uid: String(d.uid || ''),
+            displayName: String(d.displayName || 'Thành viên'),
+            photoURL: String(d.photoURL || ''),
+            text: String(d.text || ''),
+            createdAtMs: timestampToMs(d.createdAt),
+          };
+        })
+        .reverse();
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError?.(e as Error);
+      }
+    }
+  );
+}
+
+/**
+ * Sends a realtime chat message under rooms/{roomCode}/messages/{messageId}.
+ */
+export async function sendRealtimeRoomMessage(params: {
+  roomCode: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  text: string;
+}): Promise<string> {
+  if (!db) {
+    throw new Error('Firebase Firestore chưa sẵn sàng để gửi tin nhắn.');
+  }
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const safeUid = sanitizeDocId(params.uid);
+  const cleanText = clampString(params.text, 400, '');
+  if (!cleanText) {
+    throw new Error('Vui lòng nhập nội dung tin nhắn.');
+  }
+
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : Math.random().toString(36).slice(2, 12);
+  const messageId = `msg_${Date.now().toString(36)}_${rand}`;
+  const path = `rooms/${code}/messages/${messageId}`;
+
+  try {
+    await setDoc(doc(db, 'rooms', code, 'messages', messageId), {
+      roomCode: code,
+      uid: safeUid,
+      displayName: clampString(params.displayName, 80, 'Thành viên'),
+      photoURL: clampString(params.photoURL, 600, ''),
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+    return messageId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+/**
+ * Deletes a chat message (allowed for message author or room host).
+ */
+export async function deleteRealtimeRoomMessage(params: {
+  roomCode: string;
+  messageId: string;
+}): Promise<void> {
+  if (!db) return;
+  const code = sanitizeDocId(params.roomCode.toUpperCase());
+  const safeMsgId = sanitizeDocId(params.messageId);
+  const path = `rooms/${code}/messages/${safeMsgId}`;
+  try {
+    await deleteDoc(doc(db, 'rooms', code, 'messages', safeMsgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 /**

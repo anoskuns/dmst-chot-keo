@@ -142,6 +142,16 @@ export interface RealtimeRoomVote {
   updatedAtMs: number;
 }
 
+export interface RealtimeRoomMessage {
+  id: string;
+  roomCode: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  text: string;
+  createdAtMs: number;
+}
+
 export interface UserRoomHistoryEntry {
   uid: string;
   roomCode: string;

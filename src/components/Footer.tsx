@@ -59,7 +59,7 @@ export function Footer({
                 />
               </button>
               <p className="text-sm text-slate-500 leading-relaxed max-w-sm">
-                Nền tảng giúp nhóm bạn thống nhất thời gian, ngân sách riêng tư và địa điểm đi chơi
+                Nền tảng giúp nhóm bạn thống nhất thời gian, ngân sách của bạn và địa điểm đi chơi
                 nhanh gọn trong một phòng duy nhất.
               </p>
             </div>

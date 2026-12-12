@@ -228,6 +228,16 @@ export function PlaceSwipeStep({
     ? placeSummary.ranked.find((r) => r.place.id === activePlace.id)
     : null;
 
+  // Preload the next 2 upcoming card images for zero-stutter mobile swiping
+  useEffect(() => {
+    for (const nextPlace of upcomingStack) {
+      if (nextPlace.imageUrl) {
+        const img = new Image();
+        img.src = nextPlace.imageUrl;
+      }
+    }
+  }, [upcomingStack]);
+
   // Record real place_impression when a Supabase place enters the top of the deck
   useEffect(() => {
     if (!activePlace?.supabasePlaceId) return;
@@ -455,7 +465,7 @@ export function PlaceSwipeStep({
 
                 {/* Active Interactive Card */}
                 <div className="relative z-10">
-                  <AnimatePresence mode="wait" custom={exitDirection}>
+                  <AnimatePresence mode="popLayout" initial={false} custom={exitDirection}>
                     <PlaceSwipeCard
                       key={`${activePlace.id}-${cardStyle}`}
                       place={activePlace}
@@ -767,8 +777,8 @@ export function PlaceSwipeStep({
         </aside>
       </div>
 
-      {/* Footer Navigation */}
-      <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 pt-2">
+      {/* Footer Navigation (Desktop only; Mobile uses fixed bottom app bar) */}
+      <div className="hidden sm:flex sm:items-center justify-between gap-3 pt-2">
         {onPrevStep && prevStepLabel ? (
           <button
             type="button"

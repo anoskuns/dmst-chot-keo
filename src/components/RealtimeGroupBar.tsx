@@ -2,6 +2,8 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Loader2,
   Play,
@@ -67,6 +69,7 @@ export function RealtimeGroupBar({
 }: RealtimeGroupBarProps) {
   const [feedback, setFeedback] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
   const [confirmKickTarget, setConfirmKickTarget] = useState<{
     key: string;
     name: string;
@@ -204,8 +207,70 @@ export function RealtimeGroupBar({
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 mb-5 space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="bg-white rounded-2xl border border-slate-200 p-2.5 sm:p-4 mb-3 sm:mb-5 space-y-2.5 sm:space-y-3">
+      {/* Mobile Compact 1-Line Summary Bar (Tap to expand member cards & controls) */}
+      <div className="flex sm:hidden items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setMobileExpanded((prev) => !prev)}
+          aria-expanded={mobileExpanded}
+          className="flex-1 min-w-0 min-h-[38px] px-1.5 rounded-xl flex items-center gap-2 text-left active:bg-slate-50 transition-colors"
+        >
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              syncStatus === 'live'
+                ? 'bg-emerald-500 animate-pulse'
+                : syncStatus === 'error'
+                  ? 'bg-rose-500'
+                  : 'bg-amber-500 animate-pulse'
+            }`}
+          />
+          <span className="text-xs font-bold text-slate-900 truncate">
+            {mergedMembers.length} thành viên
+            {onlineCount > 0 ? ` · ${onlineCount} online` : ''}
+          </span>
+          <span className="font-mono text-[11px] font-semibold text-slate-500 shrink-0">
+            #{room.code}
+          </span>
+          {mobileExpanded ? (
+            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0 ml-auto" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0 ml-auto" />
+          )}
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {phase === 'waiting' && currentMember.isHost && onStartSwiping && (
+            <button
+              type="button"
+              onClick={onStartSwiping}
+              className="min-h-[36px] px-2.5 py-1 rounded-xl bg-orange-600 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Play className="w-3 h-3 fill-current" />
+              <span>Bắt đầu</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleCopyLink()}
+            className="min-h-[36px] px-2.5 py-1 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copied ? 'Đã copy' : 'Link mời'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Full Header (and Mobile Expanded Controls) */}
+      <div
+        className={`${
+          mobileExpanded ? 'flex' : 'hidden sm:flex'
+        } flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100`}
+      >
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span
             className={`px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap ${phaseClasses}`}
@@ -299,8 +364,12 @@ export function RealtimeGroupBar({
         </p>
       )}
 
-      {/* Live Member Avatars + Online Dot + Swipe Progress */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+      {/* Live Member Avatars + Online Dot + Swipe Progress (Collapsed on mobile until tapped) */}
+      <div
+        className={`${
+          mobileExpanded ? 'flex' : 'hidden sm:flex'
+        } items-center gap-2 overflow-x-auto no-scrollbar pb-0.5`}
+      >
         {mergedMembers.map((member) => {
           const clampedSwiped = totalPlaces > 0 ? Math.min(member.swipedCount, totalPlaces) : 0;
           const isDoneSwiping = totalPlaces > 0 && clampedSwiped >= totalPlaces;

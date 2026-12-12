@@ -212,6 +212,4 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
-if (isFirebaseReady && typeof window !== 'undefined') {
-  void testFirestoreConnection();
-}
+// Connection check is available on demand without blocking initial auth/Firestore handshake.

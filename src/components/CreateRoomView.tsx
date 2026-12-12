@@ -1,20 +1,15 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CalendarDays,
   Check,
-  CheckSquare,
   Copy,
   Heart,
-  ListChecks,
   Loader2,
   Map as MapIcon,
   RotateCcw,
   Share2,
   ShieldCheck,
-  Sparkles,
-  Wallet,
-  X,
 } from 'lucide-react';
 import { AREA_PRESETS, DEFAULT_ROOM_FEATURES, getMatchedPlaceCount } from '../data/demoData';
 import { useAuth } from '../contexts/AuthContext';
@@ -39,6 +34,7 @@ import {
   TIME_PERIODS,
 } from '../utils/calculations';
 import { ScheduleSetupPicker } from './ScheduleSetupPicker';
+import { TripPlannerIntroModal } from './TripPlannerIntroModal';
 
 function getDefaultUpcomingDateIsos(count = 3): string[] {
   const base = new Date();
@@ -79,15 +75,14 @@ type FeatureCardKey = keyof RoomFeatures | 'tripPlanner';
 
 const ACTIVITIES: ActivityType[] = DEFAULT_ACTIVITIES;
 
-const FEATURE_CARDS: Array<{
-  key: FeatureCardKey;
+const CORE_FEATURE_CARDS: Array<{
+  key: keyof RoomFeatures;
   label: string;
   icon: typeof CalendarDays;
 }> = [
   { key: 'time', label: 'Heatmap giờ rảnh', icon: CalendarDays },
-  { key: 'budget', label: 'Ngân sách riêng tư', icon: ShieldCheck },
+  { key: 'budget', label: 'Ngân sách của bạn', icon: ShieldCheck },
   { key: 'places', label: 'Quẹt địa điểm', icon: Heart },
-  { key: 'tripPlanner', label: 'Trip Planner', icon: MapIcon },
 ];
 
 export function CreateRoomView({
@@ -97,7 +92,8 @@ export function CreateRoomView({
 }: CreateRoomViewProps) {
   const { user, profile } = useAuth();
   const [title, setTitle] = useState('');
-  const [area, setArea] = useState('');
+  const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
+  const [areaNotice, setAreaNotice] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống']);
   const [activityNotice, setActivityNotice] = useState('');
   const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES });
@@ -123,6 +119,23 @@ export function CreateRoomView({
 
   const [catalog, setCatalog] = useState<PublicCatalogData | null>(null);
 
+  const titleSectionRef = useRef<HTMLDivElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const areaSectionRef = useRef<HTMLDivElement | null>(null);
+  const datesSectionRef = useRef<HTMLDivElement | null>(null);
+  const nicknameSectionRef = useRef<HTMLDivElement | null>(null);
+  const nicknameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Always jump cleanly to top when room is created so user immediately sees centered invite card
+  useEffect(() => {
+    if (!createdRoom) return;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const raf = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [createdRoom]);
+
   useEffect(() => {
     let active = true;
     void fetchPublicCatalog(true).then((data) => {
@@ -146,12 +159,22 @@ export function CreateRoomView({
     [catalog]
   );
 
+  const combinedAreaLabel = useMemo(() => selectedAreas.join(' · '), [selectedAreas]);
+
   const matchedPlaceCount = useMemo(() => {
     const liveCount = catalog
-      ? selectCatalogPlacesForRoom(catalog.places, area, activities, 60, 'all', [], null).length
+      ? selectCatalogPlacesForRoom(
+          catalog.places,
+          combinedAreaLabel,
+          activities,
+          60,
+          'all',
+          [],
+          null
+        ).length
       : 0;
     return liveCount > 0 ? liveCount : getMatchedPlaceCount(activities);
-  }, [catalog, area, activities]);
+  }, [catalog, combinedAreaLabel, activities]);
 
   const activeFeatureCount =
     Number(features.time) +
@@ -164,6 +187,21 @@ export function CreateRoomView({
     features.budget &&
     features.places &&
     !enableTripPlanner;
+
+  const handleToggleArea = (preset: string) => {
+    setAreaNotice('');
+    if (errors.area) setErrors((prev) => ({ ...prev, area: '' }));
+    setSelectedAreas((prev) => {
+      if (prev.includes(preset)) {
+        return prev.filter((item) => item !== preset);
+      }
+      if (prev.length >= 2) {
+        setAreaNotice('Chỉ chọn tối đa 2 khu vực. Bỏ chọn 1 khu vực nếu muốn đổi.');
+        return prev;
+      }
+      return [...prev, preset];
+    });
+  };
 
   const handleToggleActivity = (item: ActivityType) => {
     setActivityNotice('');
@@ -218,7 +256,7 @@ export function CreateRoomView({
     const nextErrors: Record<string, string> = {};
 
     if (!title.trim()) nextErrors.title = 'Nhập tên kèo.';
-    if (!area.trim()) nextErrors.area = 'Nhập khu vực.';
+    if (selectedAreas.length === 0) nextErrors.area = 'Chọn ít nhất 1 khu vực (tối đa 2).';
     if ((features.time || enableTripPlanner) && selectedDates.length === 0) {
       nextErrors.selectedDates = 'Chọn ít nhất 1 ngày dự kiến trên lịch.';
     }
@@ -227,6 +265,33 @@ export function CreateRoomView({
 
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
+      const scrollTarget: {
+        section: HTMLElement | null;
+        focusEl?: HTMLInputElement | null;
+      } | null = nextErrors.title
+        ? { section: titleSectionRef.current, focusEl: titleInputRef.current }
+        : nextErrors.area
+          ? { section: areaSectionRef.current }
+          : nextErrors.selectedDates
+            ? { section: datesSectionRef.current }
+            : nextErrors.hostNickname
+              ? { section: nicknameSectionRef.current, focusEl: nicknameInputRef.current }
+              : null;
+
+      if (scrollTarget?.section) {
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        scrollTarget.section.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        });
+        if (scrollTarget.focusEl) {
+          window.setTimeout(() => {
+            scrollTarget.focusEl?.focus({ preventScroll: true });
+          }, prefersReducedMotion ? 0 : 280);
+        }
+      }
       return;
     }
 
@@ -239,7 +304,7 @@ export function CreateRoomView({
         selectedDates.length > 0 ? selectedDates : getDefaultUpcomingDateIsos(1);
       const room = await onCreateRoomSubmit({
         title: title.trim(),
-        area: area.trim(),
+        area: combinedAreaLabel,
         activities,
         tags: [],
         priceTier: 'all',
@@ -283,31 +348,34 @@ export function CreateRoomView({
     const inviteLink = buildInviteLink(createdRoom.code);
 
     return (
-      <main className="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold text-emerald-700">Đã tạo phòng</p>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+      <main className="max-w-xl mx-auto px-4 sm:px-6 min-h-[calc(100dvh-130px)] py-6 sm:py-10 flex items-center justify-center">
+        <div className="w-full bg-white rounded-3xl border border-slate-200 shadow-xs p-5 sm:p-8 space-y-6">
+          <div className="text-center space-y-1.5">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Đã tạo phòng thành công</span>
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display leading-tight pt-1">
               {createdRoom.title}
             </h1>
-            <p className="text-sm text-slate-600">
+            <p className="text-xs sm:text-sm text-slate-600">
               {createdRoom.area} · {formatRoomActivities(createdRoom)}
               {createdRoom.enableTripPlanner ? ' · Trip Planner' : ''}
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col items-center text-center gap-2.5 sm:flex-row sm:text-left sm:justify-between">
               <div>
-                <p className="text-xs text-slate-500">Mã phòng</p>
-                <p className="text-2xl font-mono font-bold tracking-wider text-slate-900 tabular-nums">
+                <p className="text-xs font-medium text-slate-500">Mã phòng mời bạn bè</p>
+                <p className="text-3xl font-mono font-extrabold tracking-widest text-slate-900 tabular-nums mt-0.5">
                   {createdRoom.code}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => handleCopy('code', createdRoom.code)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
               >
                 {copyFeedback?.target === 'code' && copyFeedback.ok ? (
                   <Check className="w-4 h-4 text-emerald-600" />
@@ -318,41 +386,43 @@ export function CreateRoomView({
               </button>
             </div>
 
-            <div className="border-t border-slate-200 pt-4 flex flex-col sm:flex-row gap-2">
+            <div className="border-t border-slate-200 pt-4 space-y-2.5">
               <input
                 type="text"
                 readOnly
                 value={inviteLink}
                 onFocus={(e) => e.currentTarget.select()}
                 aria-label="Đường dẫn mời"
-                className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm font-mono text-slate-700"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm font-mono text-slate-700"
               />
-              <button
-                type="button"
-                onClick={() => handleCopy('link', inviteLink)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                {copyFeedback?.target === 'link' && copyFeedback.ok ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-                <span>Sao chép link</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleNativeShare(createdRoom)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap shrink-0"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>Chia sẻ</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopy('link', inviteLink)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {copyFeedback?.target === 'link' && copyFeedback.ok ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>Sao chép link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleNativeShare(createdRoom)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Chia sẻ</span>
+                </button>
+              </div>
             </div>
 
             {copyFeedback && (
               <p
                 role="status"
-                className={`text-xs font-medium ${
+                className={`text-xs font-medium text-center ${
                   copyFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
                 }`}
               >
@@ -361,7 +431,7 @@ export function CreateRoomView({
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <button
               type="button"
               onClick={() => onEnterRoom(createdRoom.code)}
@@ -395,8 +465,9 @@ export function CreateRoomView({
           <button
             type="button"
             onClick={() => {
-              setTitle('Đà Lạt cuối tuần cùng hội bạn');
-              setArea('Đà Lạt');
+              setTitle('Kèo cuối tuần cùng hội bạn');
+              setSelectedAreas(areaPresets.slice(0, Math.min(2, areaPresets.length)));
+              setAreaNotice('');
               setActivities(['Ăn uống', 'Cà phê']);
               setFeatures({ ...DEFAULT_ROOM_FEATURES });
               setSelectedDates(getDefaultUpcomingDateIsos(3));
@@ -410,17 +481,17 @@ export function CreateRoomView({
             }}
             className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
-            <Sparkles className="w-3.5 h-3.5 text-orange-600" aria-hidden="true" />
             <span>Điền mẫu</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5 sm:col-span-2">
+          <div ref={titleSectionRef} className="space-y-1.5 sm:col-span-2 scroll-mt-24">
             <label htmlFor="room-title" className="block text-sm font-semibold text-slate-900">
               Tên kèo <span className="text-rose-600">*</span>
             </label>
             <input
+              ref={titleInputRef}
               id="room-title"
               type="text"
               value={title}
@@ -440,46 +511,51 @@ export function CreateRoomView({
             )}
           </div>
 
-          <div className="space-y-2 sm:col-span-2">
-            <label htmlFor="room-area" className="block text-sm font-semibold text-slate-900">
-              Khu vực <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="room-area"
-              type="text"
-              value={area}
-              onChange={(e) => {
-                setArea(e.target.value);
-                if (errors.area) setErrors((prev) => ({ ...prev, area: '' }));
-              }}
-              placeholder="Chọn nhanh bên dưới hoặc nhập khu vực..."
-              className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl border text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500 ${
-                errors.area ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300 bg-white'
-              }`}
-            />
+          <div
+            ref={areaSectionRef}
+            className={`space-y-2.5 sm:col-span-2 scroll-mt-24 rounded-2xl transition-colors ${
+              errors.area ? 'bg-rose-50/60 ring-1 ring-rose-300 p-3 -mx-3' : ''
+            }`}
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="block text-sm font-semibold text-slate-900">
+                Khu vực <span className="text-rose-600">*</span>
+              </span>
+              <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
+                Đã chọn {selectedAreas.length}/2
+              </span>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               {areaPresets.map((preset) => {
-                const selected = area.trim().toLowerCase() === preset.toLowerCase();
+                const selected = selectedAreas.includes(preset);
+                const maxedOut = !selected && selectedAreas.length >= 2;
                 return (
                   <button
                     key={preset}
                     type="button"
                     aria-pressed={selected}
-                    onClick={() => {
-                      setArea(preset);
-                      if (errors.area) setErrors((prev) => ({ ...prev, area: '' }));
-                    }}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap ${
+                    onClick={() => handleToggleArea(preset)}
+                    className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-1 ${
                       selected
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50 hover:border-orange-200 hover:text-orange-700'
+                        ? 'bg-orange-600 text-white border-orange-600 shadow-sm shadow-orange-600/20'
+                        : maxedOut
+                          ? 'bg-slate-50 text-slate-400 border-slate-200 hover:border-orange-200 hover:text-slate-600'
+                          : 'bg-white text-slate-800 border-slate-300 hover:bg-orange-50 hover:border-orange-300 hover:text-orange-700'
                     }`}
                   >
-                    {preset}
+                    {selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                    <span>{preset}</span>
                   </button>
                 );
               })}
             </div>
+
+            {areaNotice && (
+              <p className="text-xs font-medium text-amber-800" role="status">
+                {areaNotice}
+              </p>
+            )}
             {errors.area && (
               <p className="text-xs font-medium text-rose-600" role="alert">
                 {errors.area}
@@ -529,19 +605,22 @@ export function CreateRoomView({
           )}
         </div>
 
-        {/* Unified Features Group: Heatmap + Budget + Places + Trip Planner (2×2 Grid) */}
+        {/* Unified Features Group: 3 Core Toggle Cards + Dedicated Long-Trip Add-on Row */}
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-sm font-semibold text-slate-900 tabular-nums">
-              Tính năng ({activeFeatureCount}/4)
-            </span>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="text-sm font-semibold text-slate-900 tabular-nums">
+                Tính năng ({activeFeatureCount}/4)
+              </span>
+              <span className="text-xs text-slate-500 hidden sm:inline">Bấm để bật / tắt</span>
+            </div>
             <button
               type="button"
               onClick={handleResetDefaultFeatures}
               aria-pressed={isDefaultFeatures}
-              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
                 isDefaultFeatures
-                  ? 'bg-slate-900 text-white border-slate-900'
+                  ? 'bg-orange-50 text-orange-700 border-orange-300'
                   : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
               }`}
             >
@@ -554,24 +633,24 @@ export function CreateRoomView({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {FEATURE_CARDS.map((item) => {
+          {/* 3 Core Hangout Modules — Direct-Tap Selectable Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {CORE_FEATURE_CARDS.map((item) => {
               const Icon = item.icon;
-              const enabled =
-                item.key === 'tripPlanner' ? enableTripPlanner : features[item.key];
+              const enabled = features[item.key];
               return (
                 <button
                   key={item.key}
                   type="button"
                   aria-pressed={enabled}
                   onClick={() => handleToggleFeatureCard(item.key)}
-                  className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
+                  className={`min-h-[48px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
                     enabled
-                      ? 'bg-white border-orange-500 text-slate-900'
-                      : 'bg-slate-100/80 border-slate-200 text-slate-500 hover:bg-white'
+                      ? 'bg-orange-50 border-orange-400 text-orange-900 shadow-2xs'
+                      : 'bg-slate-100/80 border-slate-200 text-slate-400 hover:bg-white hover:text-slate-600'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-2.5 text-sm font-semibold min-w-0">
+                  <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold min-w-0">
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
                         enabled ? 'text-orange-600' : 'text-slate-400'
@@ -579,16 +658,62 @@ export function CreateRoomView({
                     />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  <span
-                    className={`text-xs font-semibold shrink-0 ${
-                      enabled ? 'text-emerald-700' : 'text-slate-400'
-                    }`}
-                  >
-                    {enabled ? 'Bật' : 'Tắt'}
-                  </span>
+                  {enabled && (
+                    <Check
+                      aria-hidden="true"
+                      className="w-4 h-4 shrink-0 text-orange-600"
+                    />
+                  )}
                 </button>
               );
             })}
+          </div>
+
+          {/* Dedicated Optional Add-on Bar for Trip Planner (Long / Out-of-town Trips Only) */}
+          <div className="pt-2.5 border-t border-slate-200/80">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enableTripPlanner}
+              onClick={() => handleToggleFeatureCard('tripPlanner')}
+              className={`w-full px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
+                enableTripPlanner
+                  ? 'bg-white border-orange-400 text-slate-900 shadow-2xs'
+                  : 'bg-white/70 border-dashed border-slate-300 text-slate-700 hover:bg-white hover:border-slate-400'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <MapIcon
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    enableTripPlanner ? 'text-orange-600' : 'text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-semibold text-slate-900">Trip Planner</span>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                      Đi xa · Nhiều ngày
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Chỉ nên bật cho chuyến đi dài ngày hoặc cần lịch trình chi tiết
+                  </p>
+                </div>
+              </div>
+
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  enableTripPlanner ? 'bg-orange-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    enableTripPlanner ? 'translate-x-4.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
           </div>
 
           {featureNotice && (
@@ -599,7 +724,7 @@ export function CreateRoomView({
 
           {/* Contextual Visual Calendar + Time Slot Picker when Time Heatmap or Trip Planner is enabled */}
           {(features.time || enableTripPlanner) && (
-            <div className="pt-3 border-t border-slate-200">
+            <div ref={datesSectionRef} className="pt-3 border-t border-slate-200 scroll-mt-24">
               <ScheduleSetupPicker
                 selectedDates={selectedDates}
                 onChangeDates={handleDatesChange}
@@ -614,11 +739,12 @@ export function CreateRoomView({
         </div>
 
         {/* Host Nickname */}
-        <div className="space-y-1.5">
+        <div ref={nicknameSectionRef} className="space-y-1.5 scroll-mt-24">
           <label htmlFor="host-nickname" className="block text-sm font-semibold text-slate-900">
             Biệt danh của bạn <span className="text-rose-600">*</span>
           </label>
           <input
+            ref={nicknameInputRef}
             id="host-nickname"
             type="text"
             value={hostNickname}
@@ -675,100 +801,15 @@ export function CreateRoomView({
         </div>
       </form>
 
-      {/* Trip Planner Intro Pop-up (Shown when host opts to enable Trip Planner) */}
-      {showTripPlannerIntro && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowTripPlannerIntro(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="trip-planner-intro-title"
-            className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
-                  <MapIcon className="w-5 h-5" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2
-                    id="trip-planner-intro-title"
-                    className="text-lg font-extrabold text-slate-900 font-display"
-                  >
-                    Trip Planner là gì?
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Không gian lập kế hoạch sau khi cả nhóm chốt kèo
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowTripPlannerIntro(false)}
-                aria-label="Đóng"
-                className="w-8 h-8 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 inline-flex items-center justify-center shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2.5 text-sm text-slate-700">
-              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
-                <CalendarDays className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-                <p className="text-xs sm:text-sm leading-snug">
-                  <strong className="text-slate-900">Lịch trình theo ngày:</strong> sắp xếp các
-                  quán đã bình chọn theo buổi Sáng / Trưa / Chiều / Tối.
-                </p>
-              </div>
-              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
-                <Wallet className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <p className="text-xs sm:text-sm leading-snug">
-                  <strong className="text-slate-900">Quỹ nhóm & tự chia tiền:</strong> gom quỹ
-                  chung từ ngân sách nhóm, ghi chi tiêu và tự tính ai chuyển cho ai.
-                </p>
-              </div>
-              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
-                <CheckSquare className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-                <p className="text-xs sm:text-sm leading-snug">
-                  <strong className="text-slate-900">Checklist đồ đạc:</strong> danh sách đồ cá
-                  nhân & đồ chung để không ai quên mang theo.
-                </p>
-              </div>
-              <div className="flex items-start gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3">
-                <ListChecks className="w-4 h-4 text-violet-600 shrink-0 mt-0.5" />
-                <p className="text-xs sm:text-sm leading-snug">
-                  <strong className="text-slate-900">Phân công việc & xuất PDF:</strong> giao việc
-                  đặt bàn, đặt xe và xuất bản tóm tắt lịch trình gửi nhóm.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowTripPlannerIntro(false)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors"
-              >
-                Để sau
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEnableTripPlanner(true);
-                  setShowTripPlannerIntro(false);
-                }}
-                className="min-h-[44px] px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
-              >
-                <Check className="w-4 h-4" />
-                <span>Bật Trip Planner</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Short-GIF Visual Intro Pop-up when opting into Trip Planner */}
+      <TripPlannerIntroModal
+        open={showTripPlannerIntro}
+        onEnable={() => {
+          setEnableTripPlanner(true);
+          setShowTripPlannerIntro(false);
+        }}
+        onClose={() => setShowTripPlannerIntro(false)}
+      />
     </main>
   );
 }

@@ -425,14 +425,20 @@ export function selectCatalogPlacesForRoom(
   customMaxPriceVnd: number | null = null
 ): PlaceOption[] {
   if (catalogPlaces.length === 0) return [];
-  const normArea = normalizeVietnameseText(area);
+  const areaTokens = area
+    .split(/[·,]/)
+    .map((part) => normalizeVietnameseText(part))
+    .filter((token) => token.length > 0);
 
   const scored = catalogPlaces.map((place) => {
     const normPlaceArea = normalizeVietnameseText(place.area);
     const areaPrefix = normPlaceArea.split('·')[0].trim();
     const areaMatch =
-      normArea.length > 0 &&
-      (normPlaceArea.includes(normArea) || (areaPrefix.length > 0 && normArea.includes(areaPrefix)));
+      areaTokens.length > 0 &&
+      areaTokens.some(
+        (token) =>
+          normPlaceArea.includes(token) || (areaPrefix.length > 0 && token.includes(areaPrefix))
+      );
     const activityMatch = matchesSelectedCategories(place, activities);
     const tagHits = countMatchedTags(place, selectedTags);
     const priceMatch = matchesRoomPriceTier(place, priceTier, customMaxPriceVnd);
@@ -474,7 +480,10 @@ export function selectCatalogPlacesForSolo(
   maxCount = Number.POSITIVE_INFINITY
 ): PlaceOption[] {
   if (catalogPlaces.length === 0) return [];
-  const normArea = normalizeVietnameseText(params.area);
+  const areaTokens = params.area
+    .split(/[·,]/)
+    .map((part) => normalizeVietnameseText(part))
+    .filter((token) => token.length > 0);
   const normDesire = normalizeVietnameseText(params.desire);
   const desireTokens = normDesire.split(/\s+/).filter((t) => t.length >= 2);
   const selectedTags = params.tags ?? [];
@@ -487,8 +496,11 @@ export function selectCatalogPlacesForSolo(
     );
 
     const areaMatch =
-      normArea.length > 0 &&
-      (normPlaceArea.includes(normArea) || (areaPrefix.length > 0 && normArea.includes(areaPrefix)));
+      areaTokens.length > 0 &&
+      areaTokens.some(
+        (token) =>
+          normPlaceArea.includes(token) || (areaPrefix.length > 0 && token.includes(areaPrefix))
+      );
     const activityMatch = matchesSelectedCategories(place, params.activities);
     const tagHits = countMatchedTags(place, selectedTags);
     const desireHits = desireTokens.filter((token) => haystack.includes(token)).length;

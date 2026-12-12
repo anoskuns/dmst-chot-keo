@@ -7,8 +7,10 @@ import { GoogleAuthGate } from './components/GoogleAuthGate';
 import { HomeView } from './components/HomeView';
 import { JoinRoomView } from './components/JoinRoomView';
 import { ProfileView } from './components/ProfileView';
+import { getQuickGuideSeenKey, QuickGuideModal } from './components/QuickGuideModal';
 import { MatchedLiker, RealtimeMatchModal } from './components/RealtimeMatchModal';
 import { RealtimeSyncStatus } from './components/RealtimeGroupBar';
+import { RoomChatPopup } from './components/RoomChatPopup';
 import { RoomWorkspace } from './components/RoomWorkspace';
 import { ShareRoomModal } from './components/ShareRoomModal';
 import { SoloView } from './components/SoloView';
@@ -32,11 +34,14 @@ import {
   selectCatalogPlacesForRoom,
 } from './services/publicCatalogService';
 import {
+  deleteRealtimeRoomMessage,
   deleteRealtimeRoomVote,
   generateUniqueRoomCode,
   kickRealtimeRoomMember,
+  sendRealtimeRoomMessage,
   setRealtimeMemberOnlineStatus,
   subscribeRealtimeRoomMembers,
+  subscribeRealtimeRoomMessages,
   subscribeRealtimeRoomVotes,
   syncRealtimeMemberInputs,
   updateRealtimeRoomPhase,
@@ -53,6 +58,7 @@ import {
   PlannerTabId,
   ProfileTabId,
   RealtimeRoomMember,
+  RealtimeRoomMessage,
   RealtimeRoomVote,
   RoomData,
   RoomFeatures,
@@ -147,7 +153,7 @@ interface AuthModalState {
 }
 
 export default function App() {
-  const { user, profile, authReady, syncRoomWithAccount } = useAuth();
+  const { user, profile, roomHistory, authReady, syncRoomWithAccount } = useAuth();
   const [rooms, setRooms] = useState<Record<string, RoomData>>(() => getInitialRooms());
   const roomsRef = useRef<Record<string, RoomData>>(rooms);
   roomsRef.current = rooms;
@@ -174,9 +180,76 @@ export default function App() {
     return { kind: 'home' };
   });
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showQuickGuide, setShowQuickGuide] = useState(false);
+  const [guideClickedThisSession, setGuideClickedThisSession] = useState(false);
+  const autoShownGuideScopeRef = useRef<string | null>(null);
   const [authModal, setAuthModal] = useState<AuthModalState>({ open: false });
+
+  // Auto-open Quick Guide once for each newly signed-in account (and once for brand-new guests on Home)
+  useEffect(() => {
+    if (!authReady || view.kind !== 'home' || authModal.open) return;
+    const scopeKey = getQuickGuideSeenKey(user?.uid);
+    if (autoShownGuideScopeRef.current === scopeKey) return;
+
+    try {
+      const seen = window.localStorage.getItem(scopeKey);
+      if (!seen) {
+        autoShownGuideScopeRef.current = scopeKey;
+        setShowQuickGuide(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [authReady, user?.uid, view.kind, authModal.open]);
+
+  const handleCloseQuickGuide = useCallback(() => {
+    setShowQuickGuide(false);
+    try {
+      window.localStorage.setItem(getQuickGuideSeenKey(user?.uid), '1');
+      if (user?.uid) {
+        window.localStorage.setItem(getQuickGuideSeenKey(null), '1');
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, [user?.uid]);
+
+  // Always reset scroll to top when switching screens or steps so users never land scrolled down
+  const currentRoomCode = view.kind === 'room' ? view.roomCode : '';
+  const currentRoomStep = view.kind === 'room' ? view.step : '';
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+  }, [view.kind, currentRoomCode, currentRoomStep]);
   const [realtimeMembers, setRealtimeMembers] = useState<RealtimeRoomMember[]>([]);
   const [realtimeVotes, setRealtimeVotes] = useState<RealtimeRoomVote[]>([]);
+  const [realtimeMessages, setRealtimeMessages] = useState<RealtimeRoomMessage[]>([]);
+  const [realtimeChatError, setRealtimeChatError] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [lastReadChatMsByRoom, setLastReadChatMsByRoom] = useState<Record<string, number>>({});
+  const [demoMessagesByRoom, setDemoMessagesByRoom] = useState<
+    Record<string, RealtimeRoomMessage[]>
+  >(() => ({
+    [DEMO_ROOM_CODE]: [
+      {
+        id: 'demo-msg-1',
+        roomCode: DEMO_ROOM_CODE,
+        uid: 'm-minh',
+        displayName: 'Minh',
+        photoURL: '',
+        text: 'Mọi người chọn giờ rảnh tối thứ 6 với thứ 7 trước nha!',
+        createdAtMs: Date.now() - 1000 * 60 * 12,
+      },
+      {
+        id: 'demo-msg-2',
+        roomCode: DEMO_ROOM_CODE,
+        uid: 'm-thao',
+        displayName: 'Thảo',
+        photoURL: '',
+        text: 'Mình vote xong rồi á, quẹt quán thôi 🔥',
+        createdAtMs: Date.now() - 1000 * 60 * 5,
+      },
+    ],
+  }));
   const [realtimeSyncStatus, setRealtimeSyncStatus] = useState<RealtimeSyncStatus>('connecting');
   const [realtimeSyncError, setRealtimeSyncError] = useState<string | null>(null);
   const [activeMatchPlaceId, setActiveMatchPlaceId] = useState<string | null>(null);
@@ -454,6 +527,41 @@ export default function App() {
     return activeRoom.members[0] || null;
   }, [activeRoom, activeMemberId, user, profile?.displayName, profile?.photoURL]);
 
+  // Reset chat popup state when leaving or changing rooms
+  useEffect(() => {
+    setChatOpen(false);
+    setRealtimeMessages([]);
+    setRealtimeChatError(null);
+  }, [currentRoomCode]);
+
+  const activeChatMessages: RealtimeRoomMessage[] = useMemo(() => {
+    if (!activeRoom) return [];
+    if (activeRoom.isDemo) {
+      return demoMessagesByRoom[activeRoom.code] ?? [];
+    }
+    return realtimeMessages;
+  }, [activeRoom, demoMessagesByRoom, realtimeMessages]);
+
+  // Mark messages as read whenever chat popup is open
+  useEffect(() => {
+    if (!chatOpen || !activeRoom) return;
+    const latestMs =
+      activeChatMessages.length > 0
+        ? Math.max(...activeChatMessages.map((m) => m.createdAtMs), Date.now())
+        : Date.now();
+    setLastReadChatMsByRoom((prev) => ({
+      ...prev,
+      [activeRoom.code]: Math.max(prev[activeRoom.code] ?? 0, latestMs),
+    }));
+  }, [chatOpen, activeRoom, activeChatMessages]);
+
+  const unreadChatCount = useMemo(() => {
+    if (!activeRoom || !currentMember || chatOpen) return 0;
+    const myKey = currentMember.userId || currentMember.id;
+    const lastRead = lastReadChatMsByRoom[activeRoom.code] ?? 0;
+    return activeChatMessages.filter((m) => m.uid !== myKey && m.createdAtMs > lastRead).length;
+  }, [activeRoom, currentMember, chatOpen, lastReadChatMsByRoom, activeChatMessages]);
+
   // Live Firestore subscriptions (room doc + members subcollection + votes subcollection + online presence)
   useEffect(() => {
     if (!authReady || !user || !activeNonDemoRoomCode) {
@@ -566,6 +674,24 @@ export default function App() {
       }
     );
 
+    const unsubMessages = subscribeRealtimeRoomMessages(
+      roomCode,
+      (messages) => {
+        setRealtimeChatError(null);
+        setRealtimeMessages(messages);
+      },
+      (err) => {
+        const msg = err?.message || '';
+        if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+          setRealtimeChatError(
+            'Chưa bật quyền chat trên Firebase (cần publish file firestore.rules mới).'
+          );
+        } else {
+          setRealtimeChatError('Không thể tải tin nhắn realtime lúc này.');
+        }
+      }
+    );
+
     const handlePageHide = () => {
       void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
     };
@@ -587,6 +713,7 @@ export default function App() {
       unsubRoom();
       unsubMembers();
       unsubVotes();
+      unsubMessages();
       void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
     };
   }, [authReady, user, activeNonDemoRoomCode, profile?.displayName, profile?.photoURL]);
@@ -1347,6 +1474,17 @@ export default function App() {
         onNavigateProfile={navigateToProfile}
         onOpenAuthModal={() => openAuthModal()}
         onOpenShareModal={() => setShowShareModal(true)}
+        onOpenGuide={() => {
+          setGuideClickedThisSession(true);
+          setShowQuickGuide(true);
+        }}
+        highlightGuide={!guideClickedThisSession}
+        onOpenChat={
+          view.kind === 'room' && activeRoom && currentMember
+            ? () => setChatOpen((prev) => !prev)
+            : undefined
+        }
+        unreadChatCount={unreadChatCount}
       />
 
       <div className="flex-1">
@@ -1354,6 +1492,9 @@ export default function App() {
           <HomeView
             onCreateRoom={() => setView({ kind: 'create' })}
             onJoinRoom={() => setView({ kind: 'join' })}
+            onQuickJoinCode={(code) => setView({ kind: 'join', prefillCode: code })}
+            onOpenRoom={(code) => handleEnterRoom(code)}
+            recentRooms={roomHistory.slice(0, 3)}
             onSwitchToSolo={() => setView({ kind: 'solo' })}
           />
         )}
@@ -1736,6 +1877,63 @@ export default function App() {
       {showShareModal && activeRoom && (
         <ShareRoomModal room={activeRoom} onClose={() => setShowShareModal(false)} />
       )}
+
+      {view.kind === 'room' && activeRoom && currentMember && (
+        <RoomChatPopup
+          room={activeRoom}
+          currentMember={currentMember}
+          messages={activeChatMessages}
+          open={chatOpen}
+          unreadCount={unreadChatCount}
+          chatError={realtimeChatError}
+          onOpen={() => setChatOpen(true)}
+          onClose={() => setChatOpen(false)}
+          onSendMessage={async (text) => {
+            if (activeRoom.isDemo) {
+              const newMsg: RealtimeRoomMessage = {
+                id: `demo-msg-${Date.now().toString(36)}`,
+                roomCode: activeRoom.code,
+                uid: currentMember.id,
+                displayName: currentMember.nickname,
+                photoURL: currentMember.photoURL || '',
+                text,
+                createdAtMs: Date.now(),
+              };
+              setDemoMessagesByRoom((prev) => ({
+                ...prev,
+                [activeRoom.code]: [...(prev[activeRoom.code] ?? []), newMsg],
+              }));
+              return;
+            }
+            if (!user) {
+              openAuthModal('Đăng nhập để gửi tin nhắn trong phòng.');
+              return;
+            }
+            await sendRealtimeRoomMessage({
+              roomCode: activeRoom.code,
+              uid: user.uid,
+              displayName: currentMember.nickname,
+              photoURL: currentMember.photoURL || profile?.photoURL || user.photoURL || '',
+              text,
+            });
+          }}
+          onDeleteMessage={async (messageId) => {
+            if (activeRoom.isDemo) {
+              setDemoMessagesByRoom((prev) => ({
+                ...prev,
+                [activeRoom.code]: (prev[activeRoom.code] ?? []).filter((m) => m.id !== messageId),
+              }));
+              return;
+            }
+            await deleteRealtimeRoomMessage({
+              roomCode: activeRoom.code,
+              messageId,
+            });
+          }}
+        />
+      )}
+
+      <QuickGuideModal open={showQuickGuide} onClose={handleCloseQuickGuide} />
 
       {activeMatchPlaceId &&
         activeRoom &&

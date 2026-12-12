@@ -32,14 +32,14 @@ export const PRIVACY_POLICY_DOC: LegalDocument = {
       title: '2. Dữ liệu chúng tôi thu thập',
       bullets: [
         'Thông tin tài khoản: tên hiển thị, địa chỉ email, ảnh đại diện (nếu có), mã định danh người dùng (UID) và phương thức đăng nhập (Google OAuth hoặc Email/Mật khẩu) thông qua Firebase Authentication.',
-        'Dữ liệu tham gia phòng nhóm: biệt danh trong phòng, trạng thái trực tuyến, khung giờ rảnh đã chọn, lượt bình chọn địa điểm (thích/bỏ qua), mức ngân sách riêng tư và nội dung bạn tự đóng góp trong Trip Planner (lịch trình, hành lý, chia chi phí, công việc).',
+        'Dữ liệu tham gia phòng nhóm: biệt danh trong phòng, trạng thái trực tuyến, khung giờ rảnh đã chọn, lượt bình chọn địa điểm (thích/bỏ qua), mức ngân sách của bạn và nội dung bạn tự đóng góp trong Trip Planner (lịch trình, hành lý, chia chi phí, công việc).',
         'Dữ liệu cá nhân hóa: danh sách chuyến đi đã tham gia, lịch sử phòng và các địa điểm/kèo bạn lưu vào mục Yêu thích.',
         'Dữ liệu kỹ thuật & thống kê ẩn danh: sự kiện xem/thích/mở bản đồ địa điểm được ghi nhận ẩn danh theo mã phiên trình duyệt ngẫu nhiên (không gắn email hay danh tính thật) nhằm cải thiện chất lượng gợi ý địa điểm.',
         'Bộ nhớ trình duyệt (sessionStorage): lưu tạm bản nháp phòng Demo và trạng thái điều hướng khi đăng nhập để khôi phục phiên mượt mà; không lưu mật khẩu hay mã bí mật.',
       ],
     },
     {
-      title: '3. Cam kết bảo vệ “Ngân sách riêng tư”',
+      title: '3. Cam kết bảo vệ “Ngân sách của bạn”',
       paragraphs: [
         'Ngân sách tối đa cá nhân bạn nhập trong phòng nhóm chỉ được dùng để thuật toán tính khoảng chi chung phù hợp cho cả nhóm và gợi ý địa điểm tương thích.',
         'Giao diện Chốt Kèo tuyệt đối không hiển thị con số ngân sách riêng đi kèm tên hoặc biệt danh của bạn cho bất kỳ thành viên nào khác trong phòng.',
@@ -107,7 +107,7 @@ export const TERMS_OF_SERVICE_DOC: LegalDocument = {
       title: '3. Quyền hạn trong Phòng nhóm & Trip Planner',
       bullets: [
         'Chủ phòng (người tạo phòng) có quyền khởi động vòng bình chọn, khóa/mở khóa phòng, xác nhận phương án chốt kèo cuối cùng và chốt lịch trình tổng hợp.',
-        'Thành viên tham gia có quyền đóng góp giờ rảnh, ngân sách riêng tư, bình chọn địa điểm và cùng cập nhật các hạng mục trong Trip Planner khi phòng đang mở.',
+        'Thành viên tham gia có quyền đóng góp giờ rảnh, ngân sách của bạn, bình chọn địa điểm và cùng cập nhật các hạng mục trong Trip Planner khi phòng đang mở.',
         'Mọi khoản chi tiêu ghi nhận trong mục Chia tiền (Expenses) chỉ mang tính ghi chú và tính toán tham khảo giữa các thành viên; Chốt Kèo không xử lý giao dịch tiền thật.',
       ],
     },

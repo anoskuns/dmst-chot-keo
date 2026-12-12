@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, Loader2, Search, UserPlus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { DEMO_ROOM_CODE, EXPIRED_ROOM_CODE } from '../data/demoData';
@@ -38,6 +38,8 @@ export function JoinRoomView({
   const [nickname, setNickname] = useState('');
   const [nicknameError, setNicknameError] = useState('');
   const [isChecking, setIsChecking] = useState(false);
+  const nicknameInputRef = useRef<HTMLInputElement | null>(null);
+  const roomFoundSectionRef = useRef<HTMLElement | null>(null);
 
   // Prefill nickname from signed-in account if user hasn't typed one yet
   useEffect(() => {
@@ -143,10 +145,13 @@ export function JoinRoomView({
     const cleanName = nickname.trim();
     if (!cleanName) {
       setNicknameError('Nhập biệt danh của bạn.');
+      nicknameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      nicknameInputRef.current?.focus({ preventScroll: true });
       return;
     }
     if (cleanName.length > 24) {
       setNicknameError('Tối đa 24 ký tự.');
+      nicknameInputRef.current?.focus({ preventScroll: true });
       return;
     }
 
@@ -248,7 +253,10 @@ export function JoinRoomView({
       </form>
 
       {activeRoom && (
-        <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5">
+        <section
+          ref={roomFoundSectionRef}
+          className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 scroll-mt-24"
+        >
           {(() => {
             const { completedMembers, totalMembers } = getMemberCompletionCount(activeRoom);
             return (
@@ -276,6 +284,7 @@ export function JoinRoomView({
                 Biệt danh <span className="text-rose-600">*</span>
               </label>
               <input
+                ref={nicknameInputRef}
                 id="nickname-input"
                 type="text"
                 value={nickname}

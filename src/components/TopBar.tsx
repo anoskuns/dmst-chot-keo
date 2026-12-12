@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   CalendarDays,
   Heart,
+  HelpCircle,
   LogIn,
   LogOut,
+  MessageCircle,
   Plus,
   Share2,
   User as UserIcon,
@@ -21,6 +23,10 @@ interface TopBarProps {
   onNavigateProfile: (tab?: ProfileTabId) => void;
   onOpenAuthModal: () => void;
   onOpenShareModal?: () => void;
+  onOpenGuide?: () => void;
+  highlightGuide?: boolean;
+  onOpenChat?: () => void;
+  unreadChatCount?: number;
 }
 
 export function TopBar({
@@ -32,6 +38,10 @@ export function TopBar({
   onNavigateProfile,
   onOpenAuthModal,
   onOpenShareModal,
+  onOpenGuide,
+  highlightGuide = false,
+  onOpenChat,
+  unreadChatCount = 0,
 }: TopBarProps) {
   const { user, profile, authReady, signOutUser, isFavorited, toggleFavorite } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -81,7 +91,41 @@ export function TopBar({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                title="Chat nhóm"
+                aria-label={
+                  unreadChatCount > 0
+                    ? `Mở chat nhóm (${unreadChatCount} tin chưa đọc)`
+                    : 'Mở chat nhóm'
+                }
+                className="relative sm:hidden min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center active:scale-95 transition-colors shrink-0"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                {unreadChatCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-mono font-bold flex items-center justify-center ring-2 ring-white">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {onOpenGuide && (
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                title="Hướng dẫn nhanh"
+                aria-label="Hướng dẫn nhanh"
+                className="hidden sm:inline-flex min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-orange-600 items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <HelpCircle className="w-4 h-4 shrink-0" />
+                <span>Hướng dẫn</span>
+              </button>
+            )}
+
             {!activeRoom.isDemo && (
               <button
                 type="button"
@@ -115,10 +159,11 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenShareModal}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+              className="min-h-[42px] sm:min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 sm:gap-2 hover:bg-orange-700 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
             >
-              <Share2 className="w-4 h-4" />
-              <span>Mời bạn</span>
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">Mời</span>
+              <span className="hidden sm:inline">Mời bạn</span>
             </button>
           </div>
         </div>
@@ -144,14 +189,40 @@ export function TopBar({
           />
         </button>
 
-        {/* Zone 2: Balanced Action Controls (Tham gia · Tạo kèo mới · Đăng nhập / Avatar) */}
+        {/* Zone 2: Balanced Action Controls (Hướng dẫn · Tham gia · Tạo kèo mới · Đăng nhập / Avatar) */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {onOpenGuide && (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              title="Hướng dẫn nhanh"
+              aria-label="Hướng dẫn nhanh"
+              className={`relative min-h-[40px] min-w-[40px] sm:min-h-[42px] sm:px-3 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
+                highlightGuide
+                  ? 'border-orange-300 bg-orange-50/85 text-orange-700 hover:bg-orange-100/80'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-orange-600'
+              }`}
+            >
+              <HelpCircle className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">Hướng dẫn</span>
+              {highlightGuide && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-1 flex h-2.5 w-2.5 pointer-events-none"
+                >
+                  <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-orange-500 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-orange-600 ring-2 ring-white" />
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onNavigateJoin}
             className={`min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${
               view.kind === 'join'
-                ? 'bg-slate-900 text-white border-slate-900'
+                ? 'bg-orange-50 text-orange-700 border-orange-300'
                 : 'bg-white border-slate-300 text-slate-800 hover:border-slate-400 hover:bg-slate-50'
             }`}
           >

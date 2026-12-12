@@ -40,23 +40,33 @@ interface PlaceSwipeCardProps {
 }
 
 const cardVariants = {
-  initial: { scale: 0.95, opacity: 0, y: 14 },
+  initial: { scale: 0.96, opacity: 0.85, y: 8 },
   animate: {
     scale: 1,
     opacity: 1,
     y: 0,
     x: 0,
     rotate: 0,
-    transition: { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.85 },
+    transition: { type: 'spring' as const, stiffness: 460, damping: 34, mass: 0.7 },
   },
   exit: (direction: PlaceVoteValue | null) => ({
-    x: direction === 'like' ? 360 : direction === 'skip' ? -360 : 0,
-    rotate: direction === 'like' ? 14 : direction === 'skip' ? -14 : 0,
+    x: direction === 'like' ? 420 : direction === 'skip' ? -420 : 0,
+    rotate: direction === 'like' ? 16 : direction === 'skip' ? -16 : 0,
     opacity: 0,
-    scale: 0.92,
-    transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] },
+    scale: 0.94,
+    transition: { duration: 0.19, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] },
   }),
 };
+
+function triggerSubtleHaptic(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(10);
+    }
+  } catch {
+    // Ignore on browsers without vibration support
+  }
+}
 
 export function PlaceSwipeCard({
   place,
@@ -70,11 +80,11 @@ export function PlaceSwipeCard({
   onVote,
 }: PlaceSwipeCardProps) {
   const x = useMotionValue(0);
-  const rotate = useTransform(x, [-240, 0, 240], [-13, 0, 13]);
-  const likeOpacity = useTransform(x, [20, 105], [0, 1]);
-  const skipOpacity = useTransform(x, [-105, -20], [1, 0]);
-  const likeTintOpacity = useTransform(x, [0, 150], [0, 0.26]);
-  const skipTintOpacity = useTransform(x, [-150, 0], [0.26, 0]);
+  const rotate = useTransform(x, [-240, 0, 240], [-14, 0, 14]);
+  const likeOpacity = useTransform(x, [14, 78], [0, 1]);
+  const skipOpacity = useTransform(x, [-78, -14], [1, 0]);
+  const likeTintOpacity = useTransform(x, [0, 130], [0, 0.24]);
+  const skipTintOpacity = useTransform(x, [-130, 0], [0.24, 0]);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(true);
@@ -158,9 +168,11 @@ export function PlaceSwipeCard({
 
   const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     if (isLocked) return;
-    if (info.offset.x > 88 || info.velocity.x > 420) {
+    if (info.offset.x > 68 || info.velocity.x > 320) {
+      triggerSubtleHaptic();
       onVote('like');
-    } else if (info.offset.x < -88 || info.velocity.x < -420) {
+    } else if (info.offset.x < -68 || info.velocity.x < -320) {
+      triggerSubtleHaptic();
       onVote('skip');
     }
   };
@@ -192,12 +204,13 @@ export function PlaceSwipeCard({
           initial="initial"
           animate="animate"
           exit="exit"
-          style={{ x, rotate }}
+          style={{ x, rotate, willChange: 'transform' }}
           drag={isLocked ? false : 'x'}
-          dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={0.72}
+          dragSnapToOrigin
+          dragDirectionLock
+          dragMomentum={false}
           onDragEnd={handleDragEnd}
-          className={`relative h-[530px] sm:h-[575px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
+          className={`relative h-[min(64dvh,500px)] sm:h-[575px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
             isLocked ? '' : 'cursor-grab active:cursor-grabbing'
           }`}
         >
@@ -591,12 +604,13 @@ export function PlaceSwipeCard({
         initial="initial"
         animate="animate"
         exit="exit"
-        style={{ x, rotate }}
+        style={{ x, rotate, willChange: 'transform' }}
         drag={isLocked ? false : 'x'}
-        dragConstraints={{ left: 0, right: 0 }}
-        dragElastic={0.72}
+        dragSnapToOrigin
+        dragDirectionLock
+        dragMomentum={false}
         onDragEnd={handleDragEnd}
-        className={`relative h-[500px] sm:h-[540px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
+        className={`relative h-[min(62dvh,470px)] sm:h-[540px] rounded-[28px] overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none touch-pan-y ${
           isLocked ? '' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
@@ -762,11 +776,8 @@ export function PlaceSwipeCard({
           )}
         </div>
 
-        {/* Bottom Caption + Venue Identity */}
-        <div
-          className="absolute inset-x-0 bottom-0 z-10 p-5 pr-16 text-white space-y-2.5"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
+        {/* Bottom Caption + Venue Identity (allows thumb swipe anywhere on text) */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 p-5 pr-16 text-white space-y-2.5">
           {showCaptions && (
             <div className="rounded-2xl bg-black/60 backdrop-blur-md px-3.5 py-2.5 text-xs sm:text-sm text-white leading-snug border border-white/15">
               “{currentCaption}”
@@ -802,12 +813,13 @@ export function PlaceSwipeCard({
       initial="initial"
       animate="animate"
       exit="exit"
-      style={{ x, rotate }}
+      style={{ x, rotate, willChange: 'transform' }}
       drag={isLocked ? false : 'x'}
-      dragConstraints={{ left: 0, right: 0 }}
-      dragElastic={0.72}
+      dragSnapToOrigin
+      dragDirectionLock
+      dragMomentum={false}
       onDragEnd={handleDragEnd}
-      className={`relative h-[490px] sm:h-[525px] rounded-[28px] overflow-hidden bg-slate-900 border border-slate-200/80 shadow-xl select-none touch-pan-y ${
+      className={`relative h-[min(60dvh,455px)] sm:h-[525px] rounded-[28px] overflow-hidden bg-slate-900 border border-slate-200/80 shadow-xl select-none touch-pan-y ${
         isLocked ? '' : 'cursor-grab active:cursor-grabbing'
       }`}
     >
@@ -890,18 +902,20 @@ export function PlaceSwipeCard({
         </div>
       )}
 
-      {/* Top Row: Quiet unboxed category + Bookmark action */}
+      {/* Top Row: Quiet unboxed category + Bookmark action (only interactive button stops drag) */}
       <div
-        className={`absolute inset-x-0 z-10 px-4 sm:px-5 flex items-center justify-between gap-3 ${
+        className={`pointer-events-none absolute inset-x-0 z-10 px-4 sm:px-5 flex items-center justify-between gap-3 ${
           gallery.length > 1 ? 'top-6' : 'top-4 sm:top-5'
         }`}
-        onPointerDown={(e) => e.stopPropagation()}
       >
         <p className="text-xs font-semibold text-white/95 drop-shadow-xs truncate">
           {place.category} · {place.area}
         </p>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div
+          className="pointer-events-auto flex items-center gap-2 shrink-0"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           {typeof likes === 'number' && (
             <span className="text-xs font-mono font-bold text-white/95 tabular-nums drop-shadow-xs">
               {likes} thích
@@ -924,13 +938,10 @@ export function PlaceSwipeCard({
         </div>
       </div>
 
-      {/* Bottom Full-Bleed Overlay Details */}
-      <div
-        className="absolute inset-x-0 bottom-0 z-10 p-5 sm:p-6 text-white space-y-3"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
+      {/* Bottom Full-Bleed Overlay Details (pointer-events-none on text so thumb swipes anywhere!) */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 p-4 sm:p-6 text-white space-y-2.5 sm:space-y-3">
         <div className="space-y-1">
-          <h3 className="text-2xl sm:text-[1.7rem] font-extrabold leading-tight font-display">
+          <h3 className="text-xl sm:text-[1.7rem] font-extrabold leading-tight font-display">
             {place.name}
           </h3>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm">
@@ -953,7 +964,7 @@ export function PlaceSwipeCard({
           {place.description}
         </p>
 
-        <div className="pt-2.5 border-t border-white/15 flex items-center justify-between gap-3">
+        <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-3">
           <p className="text-[11px] sm:text-xs font-medium text-white/80 truncate">
             {place.tags.map((tag) => `#${tag}`).join(' · ')}
           </p>
@@ -962,8 +973,9 @@ export function PlaceSwipeCard({
             href={safeMapsUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={onOpenMap}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="pointer-events-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <MapPin className="w-3.5 h-3.5 text-orange-300 shrink-0" />
             <span>Google Maps</span>
