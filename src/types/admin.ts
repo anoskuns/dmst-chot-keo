@@ -113,6 +113,7 @@ export type AdminRoute =
   | { page: 'place-edit'; placeId: string }
   | { page: 'videos' }
   | { page: 'categories' }
+  | { page: 'feedback' }
   | { page: 'users' };
 
 export const ADMIN_ROLE_LABELS: Record<AdminRole, string> = {

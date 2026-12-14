@@ -37,6 +37,7 @@ export function parseAdminRoute(pathname: string): AdminRoute | null {
   }
   if (clean === '/admin/videos') return { page: 'videos' };
   if (clean === '/admin/categories') return { page: 'categories' };
+  if (clean === '/admin/feedback') return { page: 'feedback' };
   if (clean === '/admin/users') return { page: 'users' };
 
   return { page: 'dashboard' };

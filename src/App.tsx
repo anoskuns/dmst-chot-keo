@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, MessageSquareText } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
+import { BetaFeedbackModal } from './components/BetaFeedbackModal';
 import { CreateRoomView } from './components/CreateRoomView';
 import { Footer } from './components/Footer';
 import { GoogleAuthGate } from './components/GoogleAuthGate';
@@ -180,6 +181,7 @@ export default function App() {
     return { kind: 'home' };
   });
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [showQuickGuide, setShowQuickGuide] = useState(false);
   const [guideClickedThisSession, setGuideClickedThisSession] = useState(false);
   const autoShownGuideScopeRef = useRef<string | null>(null);
@@ -1846,6 +1848,7 @@ export default function App() {
             onRequireAuth={() =>
               openAuthModal('Đăng nhập để lưu địa điểm yêu thích vào Hồ sơ cá nhân của bạn.')
             }
+            onOpenFeedback={() => setShowFeedbackModal(true)}
           />
         )}
 
@@ -1872,6 +1875,37 @@ export default function App() {
         onNavigateCreate={() => setView({ kind: 'create' })}
         onNavigateProfile={() => navigateToProfile('trips')}
         onOpenDemo={() => setView({ kind: 'join', prefillCode: DEMO_ROOM_CODE })}
+        onOpenFeedback={() => setShowFeedbackModal(true)}
+      />
+
+      {/* Compact Floating Feedback Button — Bottom-Left outside Room (never overlaps Chat or Mobile Bottom Bar) */}
+      {view.kind !== 'room' && (
+        <button
+          type="button"
+          onClick={() => setShowFeedbackModal(true)}
+          aria-label="Mở khảo sát góp ý Chốt Kèo"
+          className="fixed bottom-4 left-4 z-30 min-h-[42px] px-3.5 py-2 rounded-full bg-white hover:bg-orange-50 border border-slate-200 hover:border-orange-300 text-slate-800 hover:text-orange-700 shadow-md text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+        >
+          <MessageSquareText className="w-4 h-4 text-orange-600 shrink-0" aria-hidden="true" />
+          <span>Góp ý</span>
+        </button>
+      )}
+
+      <BetaFeedbackModal
+        open={showFeedbackModal}
+        onClose={() => setShowFeedbackModal(false)}
+        defaultExperienceMode={
+          view.kind === 'solo'
+            ? 'solo'
+            : view.kind === 'room' && currentMember
+              ? currentMember.isHost
+                ? 'group_host'
+                : 'group_member'
+              : 'browsing'
+        }
+        pageContext={view.kind === 'room' ? `room:${view.step}` : view.kind}
+        roomCode={view.kind === 'room' && activeRoom ? activeRoom.code : null}
+        userUid={user?.uid ?? null}
       />
 
       {showShareModal && activeRoom && (

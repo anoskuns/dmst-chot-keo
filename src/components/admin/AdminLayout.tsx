@@ -7,6 +7,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageSquareText,
   Users,
   Video,
   X,
@@ -62,6 +63,13 @@ const NAV_ITEMS: NavItem[] = [
     path: '/admin/categories',
     icon: FolderTree,
     activePages: ['categories'],
+  },
+  {
+    key: 'feedback',
+    label: 'Khảo sát người dùng',
+    path: '/admin/feedback',
+    icon: MessageSquareText,
+    activePages: ['feedback'],
   },
   {
     key: 'users',

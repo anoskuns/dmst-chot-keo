@@ -4,6 +4,7 @@ import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import { navigateTo, parseAdminRoute } from '../../lib/navigation';
 import { AdminAccessDenied } from './AdminAccessDenied';
 import { AdminCategoriesPage } from './AdminCategoriesPage';
+import { AdminFeedbackPage } from './AdminFeedbackPage';
 import { AdminLayout } from './AdminLayout';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminOverviewPreview } from './AdminOverviewPreview';
@@ -119,6 +120,18 @@ export function AdminRouter({ pathname }: AdminRouterProps) {
         subtitle="Gắn video TikTok hoặc tải lên video MP4/WebM (dọc/ngang/vuông) cho từng địa điểm."
       >
         <AdminVideosPage />
+      </AdminLayout>
+    );
+  }
+
+  if (route.page === 'feedback') {
+    return (
+      <AdminLayout
+        route={route}
+        title="Khảo sát & Phản hồi Beta"
+        subtitle="Phân tích trực quan mức độ hài lòng, điểm nghẽn thao tác, thiết bị và góp ý thực tế từ người dùng."
+      >
+        <AdminFeedbackPage />
       </AdminLayout>
     );
   }

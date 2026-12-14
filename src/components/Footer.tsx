@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, FileText, Mail, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, FileText, Mail, MessageSquareText, ShieldCheck, X } from 'lucide-react';
 import {
   LEGAL_CONTACT_EMAIL,
   LEGAL_OPERATOR_NAME,
@@ -12,6 +12,7 @@ interface FooterProps {
   onNavigateCreate: () => void;
   onNavigateProfile: () => void;
   onOpenDemo: () => void;
+  onOpenFeedback?: () => void;
 }
 
 export function Footer({
@@ -19,6 +20,7 @@ export function Footer({
   onNavigateCreate,
   onNavigateProfile,
   onOpenDemo,
+  onOpenFeedback,
 }: FooterProps) {
   const [legalDialog, setLegalDialog] = useState<'privacy' | 'terms' | null>(null);
 
@@ -112,6 +114,18 @@ export function Footer({
                     <ArrowUpRight className="w-4 h-4" />
                   </button>
                 </li>
+                {onOpenFeedback && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={onOpenFeedback}
+                      className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-orange-600 transition-colors"
+                    >
+                      <MessageSquareText className="w-4 h-4 shrink-0" />
+                      <span>Góp ý cải thiện (45s)</span>
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
 

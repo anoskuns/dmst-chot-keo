@@ -13,6 +13,7 @@ import {
   Lock,
   Map as MapIcon,
   MapPin,
+  MessageSquareText,
   Share2,
   ShieldCheck,
   Unlock,
@@ -66,6 +67,7 @@ interface ResultsDashboardStepProps {
   onClearConfirmedPlan: () => void;
   onSwitchToHost?: () => void;
   onStartTripPlanner?: () => void;
+  onOpenFeedback?: () => void;
 }
 
 export function ResultsDashboardStep({
@@ -80,6 +82,7 @@ export function ResultsDashboardStep({
   onClearConfirmedPlan,
   onSwitchToHost,
   onStartTripPlanner,
+  onOpenFeedback,
 }: ResultsDashboardStepProps) {
   const { time: showTime, budget: showBudget, places: showPlaces } = room.features;
 
@@ -1444,6 +1447,33 @@ export function ResultsDashboardStep({
             )}
           </div>
         </>
+      )}
+
+      {/* Calm Beta Feedback Invitation Card right after seeing Results */}
+      {onOpenFeedback && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0 mt-0.5">
+              <MessageSquareText className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-900">
+                Nhóm bạn dùng Chốt Kèo thấy ổn không?
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Dành 45 giây góp ý để tụi mình sửa những chỗ còn khựng ngay trong bản tiếp theo.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenFeedback}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <MessageSquareText className="w-4 h-4" />
+            <span>Góp ý nhanh</span>
+          </button>
+        </div>
       )}
     </section>
   );

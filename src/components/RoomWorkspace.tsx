@@ -60,6 +60,7 @@ interface RoomWorkspaceProps {
   onSwitchMember: (memberId: string) => void;
   onResetDemo?: () => void;
   onRequireAuth?: () => void;
+  onOpenFeedback?: () => void;
 }
 
 export function RoomWorkspace({
@@ -88,6 +89,7 @@ export function RoomWorkspace({
   onSwitchMember,
   onResetDemo,
   onRequireAuth,
+  onOpenFeedback,
 }: RoomWorkspaceProps) {
   const enabledStepIds = getEnabledSteps(room);
 
@@ -448,6 +450,7 @@ export function RoomWorkspace({
                 ? () => onSwitchMember(hostMember.id)
                 : undefined
             }
+            onOpenFeedback={onOpenFeedback}
           />
         )}
 
