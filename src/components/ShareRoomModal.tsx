@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Share2, X } from 'lucide-react';
 import { RoomData } from '../types/room';
 import { buildInviteLink, copyToClipboard, shareInviteLink } from '../utils/calculations';
+import { RoomQrCode } from './RoomQrCode';
 
 interface ShareRoomModalProps {
   room: RoomData;
@@ -41,7 +42,7 @@ export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-xl"
+        className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
@@ -61,25 +62,34 @@ export function ShareRoomModal({ room, onClose }: ShareRoomModalProps) {
         </div>
 
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-medium text-slate-500">Mã phòng</p>
-              <p className="text-2xl font-mono font-bold text-slate-900 tracking-wider">
-                {room.code}
-              </p>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-col items-center text-center sm:items-start sm:text-left gap-3 flex-1 min-w-0">
+              <div>
+                <p className="text-xs font-medium text-slate-500">Mã phòng</p>
+                <p className="text-3xl font-mono font-bold text-slate-900 tracking-wider mt-0.5">
+                  {room.code}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopy('code', room.code)}
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
+              >
+                {feedback?.target === 'code' && feedback.ok ? (
+                  <Check className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                <span>Sao chép mã</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => handleCopy('code', room.code)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-100 whitespace-nowrap"
-            >
-              {feedback?.target === 'code' && feedback.ok ? (
-                <Check className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <Copy className="w-4 h-4" />
-              )}
-              <span>Sao chép mã</span>
-            </button>
+
+            <RoomQrCode
+              inviteLink={inviteLink}
+              roomCode={room.code}
+              roomTitle={room.title}
+              size={148}
+            />
           </div>
 
           <div className="border-t border-slate-200 pt-3 space-y-2">

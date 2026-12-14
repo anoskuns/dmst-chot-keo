@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AREA_PRESETS, DEFAULT_ROOM_FEATURES, getMatchedPlaceCount } from '../data/demoData';
+import { RoomQrCode } from './RoomQrCode';
 import { useAuth } from '../contexts/AuthContext';
 import {
   fetchPublicCatalog,
@@ -365,25 +366,34 @@ export function CreateRoomView({
           </div>
 
           <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col items-center text-center gap-2.5 sm:flex-row sm:text-left sm:justify-between">
-              <div>
-                <p className="text-xs font-medium text-slate-500">Mã phòng mời bạn bè</p>
-                <p className="text-3xl font-mono font-extrabold tracking-widest text-slate-900 tabular-nums mt-0.5">
-                  {createdRoom.code}
-                </p>
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 sm:gap-5">
+              <div className="flex flex-col items-center text-center sm:items-start sm:text-left gap-3 flex-1 min-w-0">
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Mã phòng mời bạn bè</p>
+                  <p className="text-3xl sm:text-4xl font-mono font-extrabold tracking-widest text-slate-900 tabular-nums mt-0.5">
+                    {createdRoom.code}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('code', createdRoom.code)}
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  {copyFeedback?.target === 'code' && copyFeedback.ok ? (
+                    <Check className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>Sao chép mã</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleCopy('code', createdRoom.code)}
-                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 whitespace-nowrap"
-              >
-                {copyFeedback?.target === 'code' && copyFeedback.ok ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-                <span>Sao chép mã</span>
-              </button>
+
+              <RoomQrCode
+                inviteLink={inviteLink}
+                roomCode={createdRoom.code}
+                roomTitle={createdRoom.title}
+                size={156}
+              />
             </div>
 
             <div className="border-t border-slate-200 pt-4 space-y-2.5">
