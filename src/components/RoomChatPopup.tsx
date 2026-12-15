@@ -1,7 +1,8 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AlertCircle,
+  ArrowDown,
   Loader2,
   MessageCircle,
   Send,
@@ -18,6 +19,68 @@ const QUICK_REPLIES = [
 ];
 
 const MAX_MESSAGE_CHARS = 400;
+const SEND_TIMEOUT_MS = 12_000;
+const CHAT_RATE_WINDOW_MS = 5_000;
+const CHAT_MAX_MSGS_PER_WINDOW = 5;
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(max-width: 639px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const handleChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    setIsMobile(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', handleChange);
+      return () => mq.removeEventListener('change', handleChange);
+    }
+    mq.addListener(handleChange);
+    return () => mq.removeListener(handleChange);
+  }, []);
+
+  return isMobile;
+}
+
+function withTimeout<T>(promise: Promise<T> | T, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error('CHAT_SEND_TIMEOUT'));
+    }, timeoutMs);
+    Promise.resolve(promise)
+      .then((value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+function formatChatSendError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  if (msg === 'CHAT_SEND_TIMEOUT') {
+    return 'Gửi tin nhắn quá chậm do mạng yếu hoặc Firebase phản hồi chậm. Vui lòng thử lại.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Hệ thống đang quá tải nhẹ do có nhiều người nhắn cùng lúc. Vui lòng đợi vài giây rồi gửi lại.';
+  }
+  if (lower.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+    return 'Không có quyền gửi tin nhắn vào phòng này (PERMISSION_DENIED). Kiểm tra quyền phòng hoặc file firestore.rules.';
+  }
+  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
+    return 'Mất kết nối mạng. Kiểm tra kết nối rồi thử gửi lại.';
+  }
+  return msg || 'Không thể gửi tin nhắn lúc này. Vui lòng thử lại.';
+}
 
 interface RoomChatPopupProps {
   room: RoomData;
@@ -63,26 +126,86 @@ export function RoomChatPopup({
   onDeleteMessage,
 }: RoomChatPopupProps) {
   const prefersReducedMotion = useReducedMotion();
+  const isMobileViewport = useIsMobileViewport();
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [pendingSendCount, setPendingSendCount] = useState(0);
   const [localError, setLocalError] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const [hasNewMessagesBelow, setHasNewMessagesBelow] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const lastSeenMessageIdRef = useRef<string | null>(null);
+  const recentSendTimestampsRef = useRef<number[]>([]);
 
   const myKey = currentMember.userId || currentMember.id;
   const hostUid = room.hostId || room.ownerId || '';
   const isExpired = room.status === 'expired';
   const onlineCount = Math.max(1, room.members.filter((m) => m.isOnline).length);
   const headerAvatars = room.members.slice(0, 3);
+  const isSending = pendingSendCount > 0;
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const lastMessageId = lastMessage?.id ?? null;
 
+  const scrollToBottom = useCallback(
+    (behavior: 'auto' | 'smooth' = 'smooth') => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const effectiveBehavior: ScrollBehavior =
+        prefersReducedMotion || behavior === 'auto' ? 'auto' : 'smooth';
+      container.scrollTo({ top: container.scrollHeight, behavior: effectiveBehavior });
+      isNearBottomRef.current = true;
+      setHasNewMessagesBelow(false);
+    },
+    [prefersReducedMotion]
+  );
+
+  const handleFeedScroll = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    const nearBottom = distanceFromBottom <= 90;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setHasNewMessagesBelow(false);
+    }
+  }, []);
+
+  // Scroll cleanly to bottom whenever chat opens (single mounted container -> never hits hidden mobile DOM)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHasNewMessagesBelow(false);
+      return;
+    }
+    isNearBottomRef.current = true;
+    lastSeenMessageIdRef.current = lastMessageId;
     const frame = window.requestAnimationFrame(() => {
-      listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      scrollToBottom('auto');
+      if (!isMobileViewport && !isExpired) {
+        inputRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, messages.length]);
+  }, [open, isMobileViewport, isExpired, scrollToBottom]);
+
+  // Auto-scroll when a new message arrives (always for own messages; for others when near bottom)
+  useEffect(() => {
+    if (!open || !lastMessageId) return;
+    if (lastSeenMessageIdRef.current === lastMessageId) return;
+    lastSeenMessageIdRef.current = lastMessageId;
+
+    const isFromMe = lastMessage?.uid === myKey;
+    if (isFromMe || isNearBottomRef.current) {
+      const frame = window.requestAnimationFrame(() => {
+        scrollToBottom('smooth');
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    setHasNewMessagesBelow(true);
+  }, [open, lastMessageId, lastMessage?.uid, myKey, scrollToBottom]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,28 +216,47 @@ export function RoomChatPopup({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  const sendText = async (rawText: string) => {
+  const sendText = async (rawText: string, clearComposer = false) => {
     const clean = rawText.trim();
-    if (!clean || sending || isExpired) return;
+    if (!clean || isExpired) return;
+
+    // Anti-spam burst guard (max 5 msgs / 5s) to protect Firestore Spark write quota
+    const now = Date.now();
+    recentSendTimestampsRef.current = recentSendTimestampsRef.current.filter(
+      (ts) => now - ts < CHAT_RATE_WINDOW_MS
+    );
+    if (recentSendTimestampsRef.current.length >= CHAT_MAX_MSGS_PER_WINDOW) {
+      setLocalError('Bạn đang gửi hơi nhanh — đợi 1–2 giây rồi gửi tiếp nhé!');
+      return;
+    }
+    recentSendTimestampsRef.current.push(now);
+
     setLocalError('');
-    setSending(true);
-    try {
-      await onSendMessage(clean);
+    if (clearComposer) {
       setDraft('');
+    }
+    setPendingSendCount((c) => c + 1);
+    window.requestAnimationFrame(() => {
+      scrollToBottom('smooth');
+      if (!isMobileViewport) {
+        inputRef.current?.focus();
+      }
+    });
+    try {
+      await withTimeout(onSendMessage(clean), SEND_TIMEOUT_MS);
     } catch (err) {
-      setLocalError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Không thể gửi tin nhắn lúc này. Vui lòng thử lại.'
-      );
+      setLocalError(formatChatSendError(err));
+      if (clearComposer) {
+        setDraft((current) => (current.trim().length === 0 ? clean : current));
+      }
     } finally {
-      setSending(false);
+      setPendingSendCount((c) => Math.max(0, c - 1));
     }
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void sendText(draft);
+    void sendText(draft, true);
   };
 
   const handleDelete = async (messageId: string) => {
@@ -192,7 +334,12 @@ export function RoomChatPopup({
       )}
 
       {/* Calm Neutral Messages Feed */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5 space-y-2.5 bg-slate-50">
+      <div className="relative flex-1 min-h-0 flex flex-col bg-slate-50">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleFeedScroll}
+          className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5 space-y-2.5"
+        >
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 py-8 space-y-2">
             <div className="w-10 h-10 rounded-full bg-white border border-slate-200 text-slate-400 flex items-center justify-center">
@@ -291,7 +438,18 @@ export function RoomChatPopup({
             })}
           </AnimatePresence>
         )}
-        <div ref={listEndRef} />
+        </div>
+
+        {hasNewMessagesBelow && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 h-8 px-3 rounded-full bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold shadow-md inline-flex items-center gap-1.5 transition-all active:scale-95"
+          >
+            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tin nhắn mới</span>
+          </button>
+        )}
       </div>
 
       {/* Simple Neutral Quick Replies */}
@@ -301,8 +459,8 @@ export function RoomChatPopup({
             <button
               key={reply}
               type="button"
-              disabled={sending}
-              onClick={() => void sendText(reply)}
+              disabled={isExpired}
+              onClick={() => void sendText(reply, false)}
               className="min-h-[30px] px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-medium whitespace-nowrap shrink-0 active:scale-[0.97] transition-all disabled:opacity-50"
             >
               {reply}
@@ -311,7 +469,7 @@ export function RoomChatPopup({
         </div>
       )}
 
-      {/* Clean Input Composer */}
+      {/* Clean Input Composer (never disabled while sending so focus stays seamless) */}
       <form
         onSubmit={handleSubmit}
         className={`shrink-0 px-3 pt-2 bg-white border-t border-slate-100 flex items-center gap-2 ${
@@ -322,7 +480,7 @@ export function RoomChatPopup({
           ref={inputRef}
           type="text"
           value={draft}
-          disabled={sending || isExpired}
+          disabled={isExpired}
           maxLength={MAX_MESSAGE_CHARS}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={isExpired ? 'Phòng đã hết hạn' : 'Nhập tin nhắn...'}
@@ -330,11 +488,15 @@ export function RoomChatPopup({
         />
         <button
           type="submit"
-          disabled={sending || isExpired || !draft.trim()}
+          disabled={isExpired || !draft.trim()}
           aria-label="Gửi tin nhắn"
           className="min-w-[42px] min-h-[42px] rounded-xl bg-orange-600 hover:bg-orange-700 text-white inline-flex items-center justify-center active:scale-95 transition-all disabled:opacity-40 shrink-0"
         >
-          {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+          {isSending && !draft.trim() ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Send className="w-4 h-4" />
+          )}
         </button>
       </form>
     </>
@@ -344,7 +506,7 @@ export function RoomChatPopup({
     <>
       {/* DESKTOP: Clean Grounded Chat Pill (Bottom-Right) */}
       <AnimatePresence>
-        {!open && (
+        {!open && !isMobileViewport && (
           <motion.button
             key="desktop-chat-trigger"
             type="button"
@@ -356,7 +518,7 @@ export function RoomChatPopup({
             aria-label={
               unreadCount > 0 ? `Mở chat nhóm (${unreadCount} tin chưa đọc)` : 'Mở chat nhóm'
             }
-            className="hidden sm:inline-flex fixed bottom-6 right-6 z-40 h-12 px-4 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 shadow-lg shadow-slate-900/10 items-center gap-2 text-sm font-bold active:scale-[0.97] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+            className="inline-flex fixed bottom-6 right-6 z-40 h-12 px-4 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 shadow-lg shadow-slate-900/10 items-center gap-2 text-sm font-bold active:scale-[0.97] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
           >
             <MessageCircle className="w-4 h-4 text-orange-600 shrink-0" />
             <span>Chat nhóm</span>
@@ -369,9 +531,9 @@ export function RoomChatPopup({
         )}
       </AnimatePresence>
 
-      {/* DESKTOP: Clean Floating Chat Window */}
+      {/* DESKTOP: Clean Floating Chat Window (mounted ONLY on desktop so refs never collide) */}
       <AnimatePresence>
-        {open && (
+        {open && !isMobileViewport && (
           <motion.section
             key="desktop-chat-popup"
             initial={{ opacity: 0, y: 14, scale: 0.97 }}
@@ -379,16 +541,16 @@ export function RoomChatPopup({
             exit={{ opacity: 0, y: 10, scale: 0.97 }}
             transition={{ duration: 0.16, ease: 'easeOut' }}
             aria-label="Khung chat nhóm"
-            className="hidden sm:flex fixed bottom-6 right-6 z-40 w-[360px] h-[490px] max-h-[78dvh] bg-white rounded-2xl border border-slate-200 shadow-2xl shadow-slate-900/12 flex-col overflow-hidden"
+            className="flex fixed bottom-6 right-6 z-40 w-[360px] h-[490px] max-h-[78dvh] bg-white rounded-2xl border border-slate-200 shadow-2xl shadow-slate-900/12 flex-col overflow-hidden"
           >
             {renderChatBody(false)}
           </motion.section>
         )}
       </AnimatePresence>
 
-      {/* MOBILE: Clean Native Bottom Sheet */}
+      {/* MOBILE: Clean Native Bottom Sheet (mounted ONLY on mobile so refs never collide) */}
       <AnimatePresence>
-        {open && (
+        {open && isMobileViewport && (
           <motion.div
             key="mobile-chat-backdrop"
             initial={{ opacity: 0 }}
@@ -396,7 +558,7 @@ export function RoomChatPopup({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="sm:hidden fixed inset-0 z-50 bg-slate-950/45 flex items-end"
+            className="fixed inset-0 z-50 bg-slate-950/45 flex items-end"
           >
             <motion.section
               key="mobile-chat-sheet"

@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CalendarDays,
@@ -78,7 +78,12 @@ export function ProfileView({
     removeTrip,
     isFavorited,
     toggleFavorite,
+    enableProfileCollections,
   } = useAuth();
+
+  useEffect(() => {
+    enableProfileCollections();
+  }, [enableProfileCollections]);
 
   const [activeTab, setActiveTab] = useState<ProfileTabId>(initialTab);
 

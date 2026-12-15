@@ -29,6 +29,71 @@ import { sanitizeDocId } from './firestoreService';
 
 const NOOP_UNSUBSCRIBE: Unsubscribe = () => {};
 
+/**
+ * Per-(roomCode, uid) write queue so concurrent member updates (join enrollment,
+ * rapid heatmap/budget clicks, swipe count updates, and tab visibility presence)
+ * execute strictly in order and never race `getDoc`/`setDoc`/`updateDoc`.
+ */
+const memberWriteQueues = new Map<string, Promise<void>>();
+const swipedCountSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const lastRoomHistorySignatures = new Map<string, string>();
+const SWIPED_COUNT_DEBOUNCE_MS = 1500;
+
+function scheduleMemberSwipedCountSync(params: {
+  roomCode: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  swipedCount: number;
+}): void {
+  const key = `${params.roomCode}:${params.uid}`;
+  const existingTimer = swipedCountSyncTimers.get(key);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+  }
+  const timer = setTimeout(() => {
+    swipedCountSyncTimers.delete(key);
+    void upsertRealtimeRoomMember({
+      roomCode: params.roomCode,
+      uid: params.uid,
+      displayName: params.displayName,
+      photoURL: params.photoURL,
+      isOnline: true,
+      swipedCount: params.swipedCount,
+    }).catch(() => {
+      // Non-critical progress counter update; individual votes are already persisted
+    });
+  }, SWIPED_COUNT_DEBOUNCE_MS);
+  swipedCountSyncTimers.set(key, timer);
+}
+
+function enqueueMemberWrite<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = memberWriteQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  memberWriteQueues.set(key, tail);
+  void tail.finally(() => {
+    if (memberWriteQueues.get(key) === tail) {
+      memberWriteQueues.delete(key);
+    }
+  });
+  return next;
+}
+
+function isFirestoreNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'not-found' ||
+    code === 'firestore/not-found' ||
+    message.includes('No document to update')
+  );
+}
+
 function clampString(value: string | null | undefined, maxLen: number, fallback = ''): string {
   const cleaned = (value ?? '').trim();
   if (!cleaned) return fallback;
@@ -146,42 +211,57 @@ export async function upsertRealtimeRoomMember(params: {
         : undefined;
   const safeBudget = hasBudgetPatch ? sanitizeBudget(params.privateBudgetVnd) : undefined;
 
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const patch: Record<string, unknown> = {
-        displayName: safeName,
-        photoURL: safePhoto,
-        isOnline: Boolean(params.isOnline),
-        swipedCount: safeSwiped,
-        updatedAt: serverTimestamp(),
-      };
-      if (safeSlots !== undefined) {
-        patch.availableSlots = safeSlots;
-        patch.hasSubmittedTime = Boolean(safeHasTime);
-      }
-      if (safeBudget !== undefined) {
-        patch.privateBudgetVnd = safeBudget;
-      }
-      await updateDoc(ref, patch);
-    } else {
-      await setDoc(ref, {
-        uid,
-        roomCode: code,
-        displayName: safeName,
-        photoURL: safePhoto,
-        isOnline: Boolean(params.isOnline),
-        swipedCount: safeSwiped,
-        availableSlots: safeSlots ?? [],
-        hasSubmittedTime: Boolean(safeHasTime ?? false),
-        privateBudgetVnd: safeBudget ?? null,
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  const queueKey = `${code}:${uid}`;
+
+  await enqueueMemberWrite(queueKey, async () => {
+    const patch: Record<string, unknown> = {
+      displayName: safeName,
+      photoURL: safePhoto,
+      isOnline: Boolean(params.isOnline),
+      swipedCount: safeSwiped,
+      updatedAt: serverTimestamp(),
+    };
+    if (safeSlots !== undefined) {
+      patch.availableSlots = safeSlots;
+      patch.hasSubmittedTime = Boolean(safeHasTime);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+    if (safeBudget !== undefined) {
+      patch.privateBudgetVnd = safeBudget;
+    }
+
+    try {
+      // Try updateDoc directly first (1 RTT, preserves immutable `joinedAt` without read-before-write races).
+      await updateDoc(ref, patch);
+    } catch (updateErr) {
+      if (isFirestoreNotFoundError(updateErr)) {
+        try {
+          await setDoc(ref, {
+            uid,
+            roomCode: code,
+            displayName: safeName,
+            photoURL: safePhoto,
+            isOnline: Boolean(params.isOnline),
+            swipedCount: safeSwiped,
+            availableSlots: safeSlots ?? [],
+            hasSubmittedTime: Boolean(safeHasTime ?? false),
+            privateBudgetVnd: safeBudget ?? null,
+            joinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        } catch (createErr) {
+          // If another tab/device created the member doc in the exact same instant, retry updateDoc once.
+          try {
+            await updateDoc(ref, patch);
+            return;
+          } catch {
+            handleFirestoreError(createErr, OperationType.WRITE, path);
+          }
+        }
+      }
+      handleFirestoreError(updateErr, OperationType.WRITE, path);
+    }
+  });
 }
 
 /**
@@ -213,16 +293,18 @@ export async function setRealtimeMemberOnlineStatus(
   const code = sanitizeDocId(roomCode.toUpperCase());
   const safeUid = sanitizeDocId(uid);
   const ref = doc(db, 'rooms', code, 'members', safeUid);
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return;
-    await updateDoc(ref, {
-      isOnline: Boolean(isOnline),
-      updatedAt: serverTimestamp(),
-    });
-  } catch {
-    // Non-critical presence update on page hide/unmount
-  }
+  const queueKey = `${code}:${safeUid}`;
+
+  await enqueueMemberWrite(queueKey, async () => {
+    try {
+      await updateDoc(ref, {
+        isOnline: Boolean(isOnline),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-critical presence update on page hide/unmount (or member doc not yet created)
+    }
+  });
 }
 
 /**
@@ -260,12 +342,12 @@ export async function upsertRealtimeRoomVote(params: {
       updatedAt: serverTimestamp(),
     });
 
-    await upsertRealtimeRoomMember({
+    // Debounce member swipedCount update (1.5s) to cut swipe Firestore writes by ~50%
+    scheduleMemberSwipedCountSync({
       roomCode: code,
       uid: safeUid,
       displayName: safeName,
       photoURL: safePhoto,
-      isOnline: true,
       swipedCount: params.swipedCount,
     });
   } catch (error) {
@@ -290,12 +372,11 @@ export async function deleteRealtimeRoomVote(params: {
 
   try {
     await deleteDoc(doc(db, 'rooms', code, 'votes', voteDocId));
-    await upsertRealtimeRoomMember({
+    scheduleMemberSwipedCountSync({
       roomCode: code,
       uid: safeUid,
       displayName: params.displayName,
       photoURL: params.photoURL,
-      isOnline: true,
       swipedCount: params.swipedCount,
     });
   } catch (error) {
@@ -460,7 +541,7 @@ export function subscribeRealtimeRoomVotes(
 }
 
 /**
- * Subscribes to the latest 100 realtime chat messages under rooms/{roomCode}/messages,
+ * Subscribes to the latest 50 realtime chat messages under rooms/{roomCode}/messages,
  * returned in chronological order (oldest -> newest).
  */
 export function subscribeRealtimeRoomMessages(
@@ -474,7 +555,7 @@ export function subscribeRealtimeRoomMessages(
   const q = query(
     collection(db, 'rooms', code, 'messages'),
     orderBy('createdAt', 'desc'),
-    limit(100)
+    limit(50)
   );
 
   return onSnapshot(
@@ -602,34 +683,41 @@ export async function upsertUserRoomHistory(params: {
     ''
   );
 
+  const safeTitle = clampString(params.room.title, 120, 'Kèo đi chơi');
+  const safeArea = clampString(params.room.area, 120, 'TP.HCM');
+  const safeMemberCount = Math.max(1, Math.min(100, Math.floor(params.memberCount)));
+  const historyKey = `${safeUid}:${code}`;
+  const signature = `${safeTitle}|${safeArea}|${params.role}|${safePhase}|${safeMatchedName}|${safeMemberCount}`;
+  if (lastRoomHistorySignatures.get(historyKey) === signature) {
+    return;
+  }
+
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        title: clampString(params.room.title, 120, 'Kèo đi chơi'),
-        area: clampString(params.room.area, 120, 'TP.HCM'),
-        role: params.role,
-        roomPhase: safePhase,
-        matchedPlaceName: safeMatchedName,
-        matchedPlaceMapsUrl: safeMatchedMaps,
-        memberCount: Math.max(1, Math.min(100, Math.floor(params.memberCount))),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        uid: safeUid,
-        roomCode: code,
-        title: clampString(params.room.title, 120, 'Kèo đi chơi'),
-        area: clampString(params.room.area, 120, 'TP.HCM'),
-        role: params.role,
-        roomPhase: safePhase,
-        matchedPlaceName: safeMatchedName,
-        matchedPlaceMapsUrl: safeMatchedMaps,
-        memberCount: Math.max(1, Math.min(100, Math.floor(params.memberCount))),
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    const updatePayload = {
+      title: safeTitle,
+      area: safeArea,
+      role: params.role,
+      roomPhase: safePhase,
+      matchedPlaceName: safeMatchedName,
+      matchedPlaceMapsUrl: safeMatchedMaps,
+      memberCount: safeMemberCount,
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await updateDoc(ref, updatePayload);
+    } catch (updateErr) {
+      if (isFirestoreNotFoundError(updateErr)) {
+        await setDoc(ref, {
+          uid: safeUid,
+          roomCode: code,
+          ...updatePayload,
+          joinedAt: serverTimestamp(),
+        });
+      } else {
+        throw updateErr;
+      }
     }
+    lastRoomHistorySignatures.set(historyKey, signature);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

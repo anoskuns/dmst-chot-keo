@@ -139,7 +139,7 @@ export function CreateRoomView({
 
   useEffect(() => {
     let active = true;
-    void fetchPublicCatalog(true).then((data) => {
+    void fetchPublicCatalog(false).then((data) => {
       if (active && data) setCatalog(data);
     });
     return () => {

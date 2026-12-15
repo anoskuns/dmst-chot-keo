@@ -1,12 +1,27 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
-import { AdminRouter } from './components/admin/AdminRouter.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { AdminAuthProvider } from './contexts/AdminAuthContext.tsx';
 import { AuthProvider } from './contexts/AuthContext.tsx';
 import { getCurrentPathname, isAdminPath, NAVIGATE_EVENT } from './lib/navigation.ts';
 import './index.css';
+
+// Lazy-load the entire Admin bundle so regular users never download admin code
+const AdminApp = lazy(async () => {
+  const [{ AdminAuthProvider }, { AdminRouter }] = await Promise.all([
+    import('./contexts/AdminAuthContext.tsx'),
+    import('./components/admin/AdminRouter.tsx'),
+  ]);
+  return {
+    default: function LazyAdminApp({ pathname }: { pathname: string }) {
+      return (
+        <AdminAuthProvider>
+          <AdminRouter pathname={pathname} />
+        </AdminAuthProvider>
+      );
+    },
+  };
+});
 
 function RootApp() {
   const [pathname, setPathname] = useState<string>(() => getCurrentPathname());
@@ -23,9 +38,15 @@ function RootApp() {
 
   if (isAdminPath(pathname)) {
     return (
-      <AdminAuthProvider>
-        <AdminRouter pathname={pathname} />
-      </AdminAuthProvider>
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm font-medium text-slate-600">
+            Đang tải trang quản trị...
+          </div>
+        }
+      >
+        <AdminApp pathname={pathname} />
+      </Suspense>
     );
   }
 

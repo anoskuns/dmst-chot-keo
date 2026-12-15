@@ -6,7 +6,9 @@ import { ActivityType, PlaceOption, PlaceRealVideo, RoomPriceTier } from '../typ
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_KEY = 'chotkeo_analytics_session_v1';
-const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_STORAGE_KEY = 'chotkeo_public_catalog_v1';
+const CATALOG_CACHE_TTL_MS = 3 * 60_000; // 3 minutes fresh cache
+const CATALOG_MAX_STALE_MS = 15 * 60_000; // 15 minutes fallback if network/Supabase busy
 
 export interface PublicAreaOption {
   id: string;
@@ -72,6 +74,44 @@ interface RawPublicPlace {
 let cachedCatalog: PublicCatalogData | null = null;
 let inFlightCatalogPromise: Promise<PublicCatalogData | null> | null = null;
 
+function readPersistedCatalog(): PublicCatalogData | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CATALOG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicCatalogData>;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.places) ||
+      !Array.isArray(parsed.areas) ||
+      typeof parsed.fetchedAt !== 'number'
+    ) {
+      return null;
+    }
+    if (Date.now() - parsed.fetchedAt > CATALOG_MAX_STALE_MS) {
+      return null;
+    }
+    return {
+      areas: parsed.areas,
+      categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+      tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+      places: parsed.places,
+      fetchedAt: parsed.fetchedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedCatalog(data: PublicCatalogData): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota issues in private browsing modes
+  }
+}
+
 /**
  * Clears the cached public catalog so newly published/edited places from Admin
  * appear immediately when creating rooms or browsing Solo mode.
@@ -79,6 +119,13 @@ let inFlightCatalogPromise: Promise<PublicCatalogData | null> | null = null;
 export function invalidatePublicCatalogCache(): void {
   cachedCatalog = null;
   inFlightCatalogPromise = null;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(CATALOG_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 function mapCategoryToActivityType(categoryNames: string[]): ActivityType {
@@ -278,12 +325,51 @@ function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
   };
 }
 
+async function fetchCatalogFromEdgeApi(): Promise<PublicCatalogData | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch('/api/public-catalog', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      areas?: PublicAreaOption[];
+      categories?: PublicCategoryOption[];
+      tags?: PublicTagOption[];
+      places?: RawPublicPlace[];
+    };
+    if (!payload?.ok || !Array.isArray(payload.places) || !Array.isArray(payload.areas)) {
+      return null;
+    }
+    return {
+      areas: payload.areas,
+      categories: Array.isArray(payload.categories) ? payload.categories : [],
+      tags: Array.isArray(payload.tags) ? payload.tags : [],
+      places: payload.places.map(mapRawPlaceToOption),
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 /**
- * Fetches published places + active areas from Supabase for the User Web App.
- * Returns null gracefully if Supabase is not configured or unreachable.
+ * Fetches published places + active areas via Vercel Edge CDN cache first,
+ * falling back to direct Supabase only if the edge endpoint is unavailable.
+ * Persists a 3-minute localStorage cache to shield Supabase Free tier from traffic spikes.
  */
 export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCatalogData | null> {
-  if (!isSupabaseConfigured) return null;
+  if (!cachedCatalog) {
+    cachedCatalog = readPersistedCatalog();
+  }
+
   if (
     !forceRefresh &&
     cachedCatalog &&
@@ -295,10 +381,22 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
   if (!forceRefresh && inFlightCatalogPromise) return inFlightCatalogPromise;
 
   inFlightCatalogPromise = (async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) return null;
-
     try {
+      // Primary path: Vercel Edge-cached API (s-maxage=300) so hundreds of concurrent users
+      // hit CDN memory instead of Supabase Postgres directly.
+      if (!forceRefresh) {
+        const edgeCatalog = await fetchCatalogFromEdgeApi();
+        if (edgeCatalog) {
+          cachedCatalog = edgeCatalog;
+          writePersistedCatalog(edgeCatalog);
+          return cachedCatalog;
+        }
+      }
+
+      if (!isSupabaseConfigured) return cachedCatalog;
+      const supabase = getSupabaseClient();
+      if (!supabase) return cachedCatalog;
+
       const [areasRes, categoriesRes, tagsRes, placesRes] = await Promise.all([
         supabase
           .from('areas')
@@ -345,6 +443,7 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
         places,
         fetchedAt: Date.now(),
       };
+      writePersistedCatalog(cachedCatalog);
       return cachedCatalog;
     } catch {
       return cachedCatalog;

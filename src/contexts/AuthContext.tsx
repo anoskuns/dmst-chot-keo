@@ -81,7 +81,10 @@ export function formatAuthError(error: unknown): string {
     case 'auth/weak-password':
       return 'Mật khẩu quá yếu. Vui lòng nhập ít nhất 6 ký tự.';
     case 'auth/too-many-requests':
-      return 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau ít phút.';
+      return 'Hệ thống đang bận hoặc bạn thử đăng nhập quá nhanh. Vui lòng đợi vài chục giây rồi thử lại.';
+    case 'auth/quota-exceeded':
+    case 'resource-exhausted':
+      return 'Hệ thống đăng nhập đang quá tải tạm thời do có nhiều người truy cập cùng lúc. Vui lòng thử lại sau ít phút.';
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
@@ -136,6 +139,8 @@ interface AuthContextValue {
   removeTrip: (tripId: string) => Promise<void>;
   isFavorited: (itemType: 'room' | 'place', itemId: string) => boolean;
   toggleFavorite: (input: Omit<UserFavorite, 'id' | 'uid' | 'createdAtMs'>) => Promise<void>;
+  /** Lazily activates trips & favorites realtime listeners (called by Profile/Solo views). */
+  enableProfileCollections: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -166,8 +171,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [trips, setTrips] = useState<UserTrip[]>([]);
   const [roomHistory, setRoomHistory] = useState<UserRoomHistoryEntry[]>([]);
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
+  const [profileCollectionsEnabled, setProfileCollectionsEnabled] = useState(false);
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
   const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
+  const ensuredProfileUidRef = useRef<string | null>(null);
+
+  const enableProfileCollections = useCallback(() => {
+    setProfileCollectionsEnabled(true);
+  }, []);
 
   const ensureProfileDeduped = useCallback(
     (firebaseUser: User, displayNameOverride?: string): Promise<UserProfile> => {
@@ -210,10 +221,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
+        ensuredProfileUidRef.current = null;
         setProfile(null);
         setTrips([]);
         setRoomHistory([]);
         setFavorites([]);
+        setProfileCollectionsEnabled(false);
       } else {
         setProfile((prev) =>
           prev?.uid === firebaseUser.uid ? prev : buildOptimisticProfile(firebaseUser)
@@ -227,19 +240,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [ensureProfileDeduped]);
 
+  // Core lightweight login listeners: only profile + recent room history (always needed on Home/Room).
+  // Heavy personal collections (trips & favorites) stay lazy until Profile/Solo is opened,
+  // saving ~50% of Firestore Spark read quota during high-concurrency group room logins.
   useEffect(() => {
     if (!authReady || !user || !isFirebaseReady) return;
     let active = true;
 
-    // Populate optimistic profile immediately & attach realtime listeners in parallel
-    // so UI never stalls waiting for a cold Firestore profile round-trip.
     setProfile((prev) => (prev?.uid === user.uid ? prev : buildOptimisticProfile(user)));
 
     const unsubProfile = subscribeUserProfile(user.uid, (next) => {
-      if (active && next) setProfile(next);
-    });
-    const unsubTrips = subscribeUserTrips(user.uid, (next) => {
-      if (active) setTrips(next);
+      if (!active) return;
+      if (next) {
+        ensuredProfileUidRef.current = user.uid;
+        setProfile(next);
+      }
     });
     const unsubHistory = subscribeUserRoomHistory(
       user.uid,
@@ -250,26 +265,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Silently ignore if rules/index not yet deployed
       }
     );
-    const unsubFavs = subscribeUserFavorites(user.uid, (next) => {
-      if (active) setFavorites(next);
-    });
 
-    void ensureProfileDeduped(user)
-      .then((ensured) => {
-        if (active) setProfile(ensured);
-      })
-      .catch((err) => {
-        console.error('Failed to initialize user profile:', err);
-      });
+    if (ensuredProfileUidRef.current !== user.uid) {
+      void ensureProfileDeduped(user)
+        .then((ensured) => {
+          if (active) {
+            ensuredProfileUidRef.current = user.uid;
+            setProfile(ensured);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to initialize user profile:', err);
+        });
+    }
 
     return () => {
       active = false;
       unsubProfile();
-      unsubTrips();
       unsubHistory();
-      unsubFavs();
     };
   }, [authReady, user, ensureProfileDeduped]);
+
+  // Lazy listeners for personal Trips & Favorites — only attached once user opens Profile or Solo.
+  useEffect(() => {
+    if (!authReady || !user || !isFirebaseReady || !profileCollectionsEnabled) return;
+    let active = true;
+
+    const unsubTrips = subscribeUserTrips(user.uid, (next) => {
+      if (active) setTrips(next);
+    });
+    const unsubFavs = subscribeUserFavorites(user.uid, (next) => {
+      if (active) setFavorites(next);
+    });
+
+    return () => {
+      active = false;
+      unsubTrips();
+      unsubFavs();
+    };
+  }, [authReady, user, profileCollectionsEnabled]);
 
   const signInWithGoogle = useCallback(
     async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
@@ -472,6 +506,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const currentUser = auth.currentUser;
       if (!currentUser) throw new Error('Vui lòng đăng nhập với Google để lưu yêu thích.');
+      setProfileCollectionsEnabled(true);
       await ensureUserProfile(currentUser);
       const favId = sanitizeDocId(`${input.itemType}-${input.itemId}`);
       const exists = favorites.some((f) => f.id === favId);
@@ -515,6 +550,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       removeTrip,
       isFavorited,
       toggleFavorite,
+      enableProfileCollections,
     }),
     [
       user,
@@ -536,6 +572,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       removeTrip,
       isFavorited,
       toggleFavorite,
+      enableProfileCollections,
     ]
   );
 

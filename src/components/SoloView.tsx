@@ -51,7 +51,11 @@ interface SoloViewProps {
 const ACTIVITIES: ActivityType[] = ['Ăn uống', 'Cà phê', 'Vui chơi', 'Dã ngoại/khác'];
 
 export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
-  const { user, isFavorited, toggleFavorite } = useAuth();
+  const { user, isFavorited, toggleFavorite, enableProfileCollections } = useAuth();
+
+  useEffect(() => {
+    enableProfileCollections();
+  }, [enableProfileCollections]);
   const [stage, setStage] = useState<'input' | 'swipe'>('input');
   const [desire, setDesire] = useState('');
   const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
@@ -77,7 +81,7 @@ export function SoloView({ onSwitchToGroup, onRequireAuth }: SoloViewProps) {
 
   useEffect(() => {
     let active = true;
-    void fetchPublicCatalog(true).then((data) => {
+    void fetchPublicCatalog(false).then((data) => {
       if (active && data) setCatalog(data);
     });
     return () => {

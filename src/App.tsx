@@ -1,21 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, MessageSquareText } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
-import { BetaFeedbackModal } from './components/BetaFeedbackModal';
-import { CreateRoomView } from './components/CreateRoomView';
 import { Footer } from './components/Footer';
 import { GoogleAuthGate } from './components/GoogleAuthGate';
 import { HomeView } from './components/HomeView';
 import { JoinRoomView } from './components/JoinRoomView';
-import { ProfileView } from './components/ProfileView';
 import { getQuickGuideSeenKey, QuickGuideModal } from './components/QuickGuideModal';
 import { MatchedLiker, RealtimeMatchModal } from './components/RealtimeMatchModal';
 import { RealtimeSyncStatus } from './components/RealtimeGroupBar';
 import { RoomChatPopup } from './components/RoomChatPopup';
 import { RoomWorkspace } from './components/RoomWorkspace';
-import { ShareRoomModal } from './components/ShareRoomModal';
-import { SoloView } from './components/SoloView';
 import { TopBar } from './components/TopBar';
+
+// Code-split secondary views & modals (QR, Profile, Solo, CreateRoom, Feedback) to keep initial bundle lean
+const BetaFeedbackModal = lazy(() =>
+  import('./components/BetaFeedbackModal').then((m) => ({ default: m.BetaFeedbackModal }))
+);
+const CreateRoomView = lazy(() =>
+  import('./components/CreateRoomView').then((m) => ({ default: m.CreateRoomView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const ShareRoomModal = lazy(() =>
+  import('./components/ShareRoomModal').then((m) => ({ default: m.ShareRoomModal }))
+);
+const SoloView = lazy(() =>
+  import('./components/SoloView').then((m) => ({ default: m.SoloView }))
+);
 import { useAuth } from './contexts/AuthContext';
 import {
   buildPlacesForCustomRoom,
@@ -161,6 +173,7 @@ export default function App() {
 
   const plannerSyncTimerRef = useRef<number | null>(null);
   const memberInputsSyncTimerRef = useRef<number | null>(null);
+  const memberInputsInFlightRef = useRef<boolean>(false);
   const pendingInputSeqRef = useRef<number>(0);
   const pendingMemberInputsRef = useRef<{
     roomCode: string;
@@ -173,6 +186,10 @@ export default function App() {
     privateBudgetVnd: number | null;
     seq: number;
   } | null>(null);
+  const [memberInputsSyncStatus, setMemberInputsSyncStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const [memberInputsSyncError, setMemberInputsSyncError] = useState<string | null>(null);
   const activeRoomRef = useRef<RoomData | null>(null);
   const publicCatalogRef = useRef<PublicCatalogData | null>(null);
   const [publicCatalog, setPublicCatalog] = useState<PublicCatalogData | null>(null);
@@ -516,10 +533,15 @@ export default function App() {
       window.clearTimeout(memberInputsSyncTimerRef.current);
       memberInputsSyncTimerRef.current = null;
     }
+    if (memberInputsInFlightRef.current) return;
     const pending = pendingMemberInputsRef.current;
     if (!pending) return;
 
     const sentSeq = pending.seq;
+    memberInputsInFlightRef.current = true;
+    setMemberInputsSyncStatus('saving');
+    setMemberInputsSyncError(null);
+
     void syncRealtimeMemberInputs({
       roomCode: pending.roomCode,
       uid: pending.uid,
@@ -529,11 +551,43 @@ export default function App() {
       availableSlots: pending.availableSlots,
       hasSubmittedTime: pending.hasSubmittedTime,
       privateBudgetVnd: pending.privateBudgetVnd,
-    }).finally(() => {
-      if (pendingMemberInputsRef.current?.seq === sentSeq) {
-        pendingMemberInputsRef.current = null;
-      }
-    });
+    })
+      .then(() => {
+        if (pendingMemberInputsRef.current?.seq === sentSeq) {
+          pendingMemberInputsRef.current = null;
+          setMemberInputsSyncStatus('saved');
+          setMemberInputsSyncError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        const lower = msg.toLowerCase();
+        let friendlyError =
+          'Chưa đồng bộ được lựa chọn lên Firebase. Bấm "Thử lưu lại" để đồng bộ ngay.';
+        if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+          friendlyError =
+            'Hệ thống đang quá tải nhẹ do có nhiều nhóm truy cập cùng lúc. Vui lòng đợi vài giây rồi bấm "Thử lưu lại".';
+        } else if (lower.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+          friendlyError =
+            'Firebase từ chối quyền lưu lịch (PERMISSION_DENIED). Kiểm tra xem phòng có đang bị khóa/đã chốt hoặc cần publish lại file firestore.rules mới nhất.';
+        } else if (
+          lower.includes('offline') ||
+          lower.includes('unavailable') ||
+          lower.includes('network')
+        ) {
+          friendlyError =
+            'Mất kết nối mạng khi lưu lịch lên Firebase. Kiểm tra mạng rồi bấm "Thử lưu lại".';
+        }
+        setMemberInputsSyncStatus('error');
+        setMemberInputsSyncError(friendlyError);
+      })
+      .finally(() => {
+        memberInputsInFlightRef.current = false;
+        const latestPending = pendingMemberInputsRef.current;
+        if (latestPending && latestPending.seq > sentSeq) {
+          flushPendingMemberInputs();
+        }
+      });
   }, []);
 
   const activeMemberId = activeRoom ? activeMemberByRoom[activeRoom.code] : undefined;
@@ -570,11 +624,13 @@ export default function App() {
     return activeRoom.members[0] || null;
   }, [activeRoom, activeMemberId, user, profile?.displayName, profile?.photoURL]);
 
-  // Reset chat popup state when leaving or changing rooms
+  // Reset chat popup & member input sync state when leaving or changing rooms
   useEffect(() => {
     setChatOpen(false);
     setRealtimeMessages([]);
     setRealtimeChatError(null);
+    setMemberInputsSyncStatus('idle');
+    setMemberInputsSyncError(null);
   }, [currentRoomCode]);
 
   const activeChatMessages: RealtimeRoomMessage[] = useMemo(() => {
@@ -667,8 +723,13 @@ export default function App() {
 
     const handleSyncError = (err: Error) => {
       const msg = err?.message || '';
+      const lower = msg.toLowerCase();
       setRealtimeSyncStatus('error');
-      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+      if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+        setRealtimeSyncError(
+          'Hệ thống đang quá tải nhẹ do quá nhiều nhóm truy cập cùng lúc. Vui lòng đợi vài giây rồi tải lại trang.'
+        );
+      } else if (lower.includes('permission') || msg.includes('PERMISSION_DENIED')) {
         setRealtimeSyncError(
           'Không có quyền đọc dữ liệu phòng từ Firebase (PERMISSION_DENIED). Hãy kiểm tra firestore.rules đã được deploy chưa.'
         );
@@ -758,7 +819,12 @@ export default function App() {
       },
       (err) => {
         const msg = err?.message || '';
-        if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        const lower = msg.toLowerCase();
+        if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+          setRealtimeChatError(
+            'Hệ thống chat đang bận do nhiều người truy cập cùng lúc. Vui lòng đợi vài giây.'
+          );
+        } else if (lower.includes('permission') || msg.includes('PERMISSION_DENIED')) {
           setRealtimeChatError(
             'Chưa bật quyền chat trên Firebase (cần publish file firestore.rules mới).'
           );
@@ -768,25 +834,52 @@ export default function App() {
       }
     );
 
+    let offlineTimer: number | null = null;
+    let markedOffline = false;
+
     const handlePageHide = () => {
+      if (offlineTimer !== null) {
+        window.clearTimeout(offlineTimer);
+        offlineTimer = null;
+      }
       flushPendingMemberInputs();
-      void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+      if (!markedOffline) {
+        markedOffline = true;
+        void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+      }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {
         flushPendingMemberInputs();
+        // Debounce offline write (6s) so quick tab switches never spam Firestore writes
+        if (offlineTimer !== null) window.clearTimeout(offlineTimer);
+        offlineTimer = window.setTimeout(() => {
+          offlineTimer = null;
+          if (document.visibilityState !== 'visible' && !markedOffline) {
+            markedOffline = true;
+            void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+          }
+        }, 6000);
+      } else {
+        if (offlineTimer !== null) {
+          window.clearTimeout(offlineTimer);
+          offlineTimer = null;
+        }
+        if (markedOffline) {
+          markedOffline = false;
+          void setRealtimeMemberOnlineStatus(roomCode, user.uid, true);
+        }
       }
-      void setRealtimeMemberOnlineStatus(
-        roomCode,
-        user.uid,
-        document.visibilityState === 'visible'
-      );
     };
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      if (offlineTimer !== null) {
+        window.clearTimeout(offlineTimer);
+        offlineTimer = null;
+      }
       flushPendingMemberInputs();
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
@@ -795,7 +888,9 @@ export default function App() {
       unsubMembers();
       unsubVotes();
       unsubMessages();
-      void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+      if (!markedOffline) {
+        void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
+      }
     };
   }, [authReady, user, activeNonDemoRoomCode, profile?.displayName, profile?.photoURL, flushPendingMemberInputs]);
 
@@ -1007,6 +1102,8 @@ export default function App() {
         };
 
         // Optimistically update realtimeMembers synchronously so Heatmap & Budget UI respond in 0ms
+        setMemberInputsSyncStatus('saving');
+        setMemberInputsSyncError(null);
         setRealtimeMembers((prev) => {
           const exists = prev.some(
             (rm) => rm.roomCode.toUpperCase() === roomCode.toUpperCase() && rm.uid === user.uid
@@ -1228,8 +1325,8 @@ export default function App() {
     const safeActivities: ActivityType[] =
       params.activities.length > 0 ? params.activities : ['Ăn uống'];
 
-    // Always fetch latest published places from Supabase before freezing room places
-    const freshCatalog = await fetchPublicCatalog(true);
+    // Use Edge/localStorage-cached catalog so concurrent room creations never stampede Supabase
+    const freshCatalog = await fetchPublicCatalog(false);
     let catalogPlaces = freshCatalog?.places ?? publicCatalogRef.current?.places ?? [];
     if (freshCatalog) {
       publicCatalogRef.current = freshCatalog;
@@ -1639,12 +1736,20 @@ export default function App() {
         )}
 
         {view.kind === 'solo' && (
-          <SoloView
-            onSwitchToGroup={() => setView({ kind: 'home' })}
-            onRequireAuth={() =>
-              openAuthModal('Đăng nhập để lưu địa điểm yêu thích vào Hồ sơ cá nhân của bạn.')
+          <Suspense
+            fallback={
+              <main className="max-w-lg mx-auto px-4 py-20 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+              </main>
             }
-          />
+          >
+            <SoloView
+              onSwitchToGroup={() => setView({ kind: 'home' })}
+              onRequireAuth={() =>
+                openAuthModal('Đăng nhập để lưu địa điểm yêu thích vào Hồ sơ cá nhân của bạn.')
+              }
+            />
+          </Suspense>
         )}
 
         {view.kind === 'create' &&
@@ -1668,11 +1773,19 @@ export default function App() {
               }}
             />
           ) : (
-            <CreateRoomView
-              onCreateRoomSubmit={handleCreateRoomSubmit}
-              onEnterRoom={handleEnterRoom}
-              onBackHome={() => setView({ kind: 'home' })}
-            />
+            <Suspense
+              fallback={
+                <main className="max-w-lg mx-auto px-4 py-20 flex items-center justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+                </main>
+              }
+            >
+              <CreateRoomView
+                onCreateRoomSubmit={handleCreateRoomSubmit}
+                onEnterRoom={handleEnterRoom}
+                onBackHome={() => setView({ kind: 'home' })}
+              />
+            </Suspense>
           ))}
 
         {view.kind === 'join' &&
@@ -1716,15 +1829,23 @@ export default function App() {
           ))}
 
         {view.kind === 'profile' && (
-          <ProfileView
-            key={view.tab || 'trips'}
-            initialTab={view.tab}
-            onOpenAuthModal={(reason) => openAuthModal(reason)}
-            onOpenTripRoom={handleOpenTripRoom}
-            onOpenTripPlanner={handleOpenTripPlannerFromProfile}
-            onCreateRoom={() => setView({ kind: 'create' })}
-            onSignedOut={() => setView({ kind: 'home' })}
-          />
+          <Suspense
+            fallback={
+              <main className="max-w-lg mx-auto px-4 py-20 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+              </main>
+            }
+          >
+            <ProfileView
+              key={view.tab || 'trips'}
+              initialTab={view.tab}
+              onOpenAuthModal={(reason) => openAuthModal(reason)}
+              onOpenTripRoom={handleOpenTripRoom}
+              onOpenTripPlanner={handleOpenTripPlannerFromProfile}
+              onCreateRoom={() => setView({ kind: 'create' })}
+              onSignedOut={() => setView({ kind: 'home' })}
+            />
+          </Suspense>
         )}
 
         {view.kind === 'room' && activeRoom && currentMember && (
@@ -1737,6 +1858,9 @@ export default function App() {
             realtimeVotes={realtimeVotes}
             realtimeSyncStatus={realtimeSyncStatus}
             realtimeSyncError={realtimeSyncError}
+            memberInputsSyncStatus={memberInputsSyncStatus}
+            memberInputsSyncError={memberInputsSyncError}
+            onRetryMemberInputsSync={flushPendingMemberInputs}
             onStartSwiping={() => {
               if (!activeRoom.isDemo) {
                 const isRealHost = Boolean(
@@ -2029,25 +2153,31 @@ export default function App() {
         </button>
       )}
 
-      <BetaFeedbackModal
-        open={showFeedbackModal}
-        onClose={() => setShowFeedbackModal(false)}
-        defaultExperienceMode={
-          view.kind === 'solo'
-            ? 'solo'
-            : view.kind === 'room' && currentMember
-              ? currentMember.isHost
-                ? 'group_host'
-                : 'group_member'
-              : 'browsing'
-        }
-        pageContext={view.kind === 'room' ? `room:${view.step}` : view.kind}
-        roomCode={view.kind === 'room' && activeRoom ? activeRoom.code : null}
-        userUid={user?.uid ?? null}
-      />
+      {showFeedbackModal && (
+        <Suspense fallback={null}>
+          <BetaFeedbackModal
+            open={showFeedbackModal}
+            onClose={() => setShowFeedbackModal(false)}
+            defaultExperienceMode={
+              view.kind === 'solo'
+                ? 'solo'
+                : view.kind === 'room' && currentMember
+                  ? currentMember.isHost
+                    ? 'group_host'
+                    : 'group_member'
+                  : 'browsing'
+            }
+            pageContext={view.kind === 'room' ? `room:${view.step}` : view.kind}
+            roomCode={view.kind === 'room' && activeRoom ? activeRoom.code : null}
+            userUid={user?.uid ?? null}
+          />
+        </Suspense>
+      )}
 
       {showShareModal && activeRoom && (
-        <ShareRoomModal room={activeRoom} onClose={() => setShowShareModal(false)} />
+        <Suspense fallback={null}>
+          <ShareRoomModal room={activeRoom} onClose={() => setShowShareModal(false)} />
+        </Suspense>
       )}
 
       {view.kind === 'room' && activeRoom && currentMember && (
@@ -2063,7 +2193,7 @@ export default function App() {
           onSendMessage={async (text) => {
             if (activeRoom.isDemo) {
               const newMsg: RealtimeRoomMessage = {
-                id: `demo-msg-${Date.now().toString(36)}`,
+                id: `demo-msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
                 roomCode: activeRoom.code,
                 uid: currentMember.id,
                 displayName: currentMember.nickname,

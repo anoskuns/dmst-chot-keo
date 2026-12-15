@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import publicCatalogHandler from './api/public-catalog.ts';
 import resolveTikTokHandler from './api/resolve-tiktok.ts';
 
 export default defineConfig(() => {
@@ -10,12 +11,15 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      // Local dev server middleware mirroring Vercel's /api/resolve-tiktok endpoint
+      // Local dev server middleware mirroring Vercel /api/* endpoints
       {
-        name: 'local-api-resolve-tiktok',
+        name: 'local-api-middlewares',
         configureServer(server) {
           server.middlewares.use('/api/resolve-tiktok', (req, res) => {
             void resolveTikTokHandler(req, res);
+          });
+          server.middlewares.use('/api/public-catalog', (req, res) => {
+            void publicCatalogHandler(req, res);
           });
         },
       },

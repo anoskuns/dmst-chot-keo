@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
   CalendarDays,
   Check,
+  Loader2,
   Map as MapIcon,
   MapPin,
   RefreshCw,
@@ -32,7 +33,12 @@ import { PlaceSwipeStep } from './steps/PlaceSwipeStep';
 import { PrivateBudgetStep } from './steps/PrivateBudgetStep';
 import { ResultsDashboardStep } from './steps/ResultsDashboardStep';
 import { TimeHeatmapStep } from './steps/TimeHeatmapStep';
-import { TripPlannerWorkspace } from './trip-planner/TripPlannerWorkspace';
+
+const TripPlannerWorkspace = lazy(() =>
+  import('./trip-planner/TripPlannerWorkspace').then((m) => ({
+    default: m.TripPlannerWorkspace,
+  }))
+);
 
 interface RoomWorkspaceProps {
   room: RoomData;
@@ -43,6 +49,9 @@ interface RoomWorkspaceProps {
   realtimeVotes?: RealtimeRoomVote[];
   realtimeSyncStatus?: RealtimeSyncStatus;
   realtimeSyncError?: string | null;
+  memberInputsSyncStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  memberInputsSyncError?: string | null;
+  onRetryMemberInputsSync?: () => void;
   onStartSwiping?: () => void;
   onKickMember?: (memberKey: string, memberName: string) => Promise<void> | void;
   onChangeStep: (step: RoomStepId) => void;
@@ -72,6 +81,9 @@ export function RoomWorkspace({
   realtimeVotes = [],
   realtimeSyncStatus = 'connecting',
   realtimeSyncError = null,
+  memberInputsSyncStatus = 'idle',
+  memberInputsSyncError = null,
+  onRetryMemberInputsSync,
   onStartSwiping,
   onKickMember,
   onChangeStep,
@@ -398,6 +410,9 @@ export function RoomWorkspace({
             currentMember={currentMember}
             stepNumber={stepNumber}
             nextStepLabel={getStepLabel(nextStepId)}
+            syncStatus={room.isDemo ? 'idle' : memberInputsSyncStatus}
+            syncError={room.isDemo ? null : memberInputsSyncError}
+            onRetrySync={onRetryMemberInputsSync}
             onToggleSlot={onToggleSlot}
             onSetSlots={onSetSlots}
             onNextStep={() => onChangeStep(nextStepId)}
@@ -455,14 +470,23 @@ export function RoomWorkspace({
         )}
 
         {effectiveStep === 'planner' && room.enableTripPlanner && room.tripPlanner && (
-          <TripPlannerWorkspace
-            room={room}
-            planner={room.tripPlanner}
-            currentMember={currentMember}
-            activeTab={activePlannerTab}
-            onChangeTab={onChangePlannerTab}
-            onUpdatePlanner={onUpdateTripPlanner}
-          />
+          <Suspense
+            fallback={
+              <div className="py-16 flex items-center justify-center gap-2 text-sm text-slate-600">
+                <Loader2 className="w-5 h-5 animate-spin text-orange-600" />
+                <span>Đang tải Lịch trình...</span>
+              </div>
+            }
+          >
+            <TripPlannerWorkspace
+              room={room}
+              planner={room.tripPlanner}
+              currentMember={currentMember}
+              activeTab={activePlannerTab}
+              onChangeTab={onChangePlannerTab}
+              onUpdatePlanner={onUpdateTripPlanner}
+            />
+          </Suspense>
         )}
       </main>
 
