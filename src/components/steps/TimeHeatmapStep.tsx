@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, Clock, Info, Lock, RotateCcw } from 'lucide-react';
 import { MemberRecord, RoomData } from '../../types/room';
 import {
@@ -17,6 +17,101 @@ interface TimeHeatmapStepProps {
   onNextStep: () => void;
 }
 
+function getCellHeatClass(count: number, total: number, isMine: boolean): string {
+  const ratio = total > 0 ? count / total : 0;
+  if (isMine) {
+    if (ratio >= 0.75) {
+      return 'bg-emerald-700 text-white border-orange-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.28)]';
+    }
+    if (ratio >= 0.4) {
+      return 'bg-emerald-600 text-white border-orange-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.28)]';
+    }
+    return 'bg-orange-600 text-white border-orange-700 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)]';
+  }
+
+  if (count === 0) {
+    return 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50';
+  }
+  if (ratio >= 0.75) {
+    return 'bg-emerald-100 text-emerald-950 border-emerald-300 hover:bg-emerald-200/80';
+  }
+  if (ratio >= 0.4) {
+    return 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100/80';
+  }
+  return 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200/70';
+}
+
+interface HeatmapCellButtonProps {
+  slotKey: string;
+  count: number;
+  totalMembers: number;
+  isMine: boolean;
+  isTop: boolean;
+  disabled: boolean;
+  ariaLabel: string;
+  variant: 'day' | 'grid';
+  dayCaption?: string;
+  onSelect: (slotKey: string) => void;
+  onInspect: (slotKey: string) => void;
+}
+
+const HeatmapCellButton = memo(function HeatmapCellButton({
+  slotKey,
+  count,
+  totalMembers,
+  isMine,
+  isTop,
+  disabled,
+  ariaLabel,
+  variant,
+  dayCaption,
+  onSelect,
+  onInspect,
+}: HeatmapCellButtonProps) {
+  const heatClass = getCellHeatClass(count, totalMembers, isMine);
+  const sizeClass =
+    variant === 'day'
+      ? 'min-h-[86px] p-3'
+      : 'min-h-[68px] sm:min-h-[76px] p-2';
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onSelect(slotKey)}
+      onMouseEnter={() => onInspect(slotKey)}
+      aria-pressed={isMine}
+      aria-label={ariaLabel}
+      className={`${sizeClass} rounded-2xl border-2 flex flex-col items-center justify-center gap-1 select-none transition-[background-color,border-color,color,transform] duration-150 ease-out active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${heatClass}`}
+    >
+      {dayCaption && (
+        <span className="text-xs font-bold uppercase tracking-wide opacity-90">
+          {dayCaption}
+        </span>
+      )}
+      <span
+        className={`${
+          variant === 'day' ? 'text-lg font-extrabold' : 'text-sm sm:text-base font-bold'
+        } font-mono tabular-nums leading-none`}
+      >
+        {count}/{totalMembers}
+      </span>
+      <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
+        {isMine ? (
+          <>
+            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Rảnh</span>
+          </>
+        ) : isTop ? (
+          <span>Đông nhất</span>
+        ) : (
+          <span className="opacity-75">Chọn</span>
+        )}
+      </span>
+    </button>
+  );
+});
+
 export function TimeHeatmapStep({
   room,
   currentMember,
@@ -26,38 +121,30 @@ export function TimeHeatmapStep({
   onSetSlots,
   onNextStep,
 }: TimeHeatmapStepProps) {
-  const timeSummary = calculateTimeSummary(room);
-  const activePeriods = getEffectiveTimePeriods(room);
+  const timeSummary = useMemo(() => calculateTimeSummary(room), [room]);
+  const activePeriods = useMemo(() => getEffectiveTimePeriods(room), [room]);
+  const mySlotsSet = useMemo(
+    () => new Set(currentMember.availableSlots),
+    [currentMember.availableSlots]
+  );
+
   const isDayOnlyMode =
     room.useTimeSlots === false ||
     (activePeriods.length === 1 && activePeriods[0].id === 'allday');
   const hasEveningSlot = activePeriods.some((p) => p.id === 'toi');
   const [inspectedSlotKey, setInspectedSlotKey] = useState<string | null>(null);
   const myCount = currentMember.availableSlots.length;
+  const onToggleSlotRef = useRef(onToggleSlot);
+  onToggleSlotRef.current = onToggleSlot;
 
-  const getCellHeatClass = (count: number, total: number, isMine: boolean): string => {
-    const ratio = total > 0 ? count / total : 0;
-    if (isMine) {
-      if (ratio >= 0.75) {
-        return 'bg-emerald-700 text-white border-emerald-800 ring-2 ring-orange-500 ring-offset-1';
-      }
-      if (ratio >= 0.4) {
-        return 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-orange-500 ring-offset-1';
-      }
-      return 'bg-orange-600 text-white border-orange-700 ring-2 ring-orange-400 ring-offset-1';
-    }
+  const handleSelectCell = useCallback((slotKey: string) => {
+    setInspectedSlotKey(slotKey);
+    onToggleSlotRef.current(slotKey);
+  }, []);
 
-    if (count === 0) {
-      return 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50';
-    }
-    if (ratio >= 0.75) {
-      return 'bg-emerald-100 text-emerald-950 border-emerald-300 hover:bg-emerald-200/80';
-    }
-    if (ratio >= 0.4) {
-      return 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100/80';
-    }
-    return 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200/70';
-  };
+  const handleInspectCell = useCallback((slotKey: string) => {
+    setInspectedSlotKey((prev) => (prev === slotKey ? prev : slotKey));
+  }, []);
 
   const handleQuickSelectPreset = () => {
     if (room.isLocked) return;
@@ -128,57 +215,35 @@ export function TimeHeatmapStep({
         </div>
       )}
 
-      {/* Heatmap Grid Card */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 space-y-5">
+      {/* Heatmap Grid Card (CSS layout/style containment for 60fps interactions) */}
+      <div className="heatmap-grid-region bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 space-y-5">
         {isDayOnlyMode ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
             {room.days.map((day) => {
               const key = makeSlotKey(day.dateIso, 'allday');
               const stat = timeSummary.slotStats[key];
               const count = stat?.count || 0;
-              const isMine = currentMember.availableSlots.includes(key);
+              const isMine = mySlotsSet.has(key);
               const isTop =
                 timeSummary.maxCount > 0 &&
                 count === timeSummary.maxCount &&
                 timeSummary.status !== 'waiting';
 
               return (
-                <button
+                <HeatmapCellButton
                   key={key}
-                  type="button"
+                  slotKey={key}
+                  count={count}
+                  totalMembers={timeSummary.totalMembers}
+                  isMine={isMine}
+                  isTop={isTop}
                   disabled={room.isLocked}
-                  onClick={() => {
-                    setInspectedSlotKey(key);
-                    onToggleSlot(key);
-                  }}
-                  onMouseEnter={() => setInspectedSlotKey(key)}
-                  aria-pressed={isMine}
-                  aria-label={`${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
-                  className={`min-h-[86px] rounded-2xl border p-3 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
-                    count,
-                    timeSummary.totalMembers,
-                    isMine
-                  )}`}
-                >
-                  <span className="text-xs font-bold uppercase tracking-wide opacity-90">
-                    {day.shortWeekday} · {day.shortDate}
-                  </span>
-                  <span className="text-lg font-mono font-extrabold tabular-nums leading-none">
-                    {count}/{timeSummary.totalMembers}
-                  </span>
-                  <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
-                    {isMine ? (
-                      <>
-                        <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span>Rảnh</span>
-                      </>
-                    ) : isTop ? (
-                      <span>Đông nhất</span>
-                    ) : (
-                      <span className="opacity-75">Chọn</span>
-                    )}
-                  </span>
-                </button>
+                  variant="day"
+                  dayCaption={`${day.shortWeekday} · ${day.shortDate}`}
+                  ariaLabel={`${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
+                  onSelect={handleSelectCell}
+                  onInspect={handleInspectCell}
+                />
               );
             })}
           </div>
@@ -221,46 +286,26 @@ export function TimeHeatmapStep({
                     const key = makeSlotKey(day.dateIso, period.id);
                     const stat = timeSummary.slotStats[key];
                     const count = stat?.count || 0;
-                    const isMine = currentMember.availableSlots.includes(key);
+                    const isMine = mySlotsSet.has(key);
                     const isTop =
                       timeSummary.maxCount > 0 &&
                       count === timeSummary.maxCount &&
                       timeSummary.status !== 'waiting';
 
                     return (
-                      <button
+                      <HeatmapCellButton
                         key={key}
-                        type="button"
+                        slotKey={key}
+                        count={count}
+                        totalMembers={timeSummary.totalMembers}
+                        isMine={isMine}
+                        isTop={isTop}
                         disabled={room.isLocked}
-                        onClick={() => {
-                          setInspectedSlotKey(key);
-                          onToggleSlot(key);
-                        }}
-                        onMouseEnter={() => setInspectedSlotKey(key)}
-                        aria-pressed={isMine}
-                        aria-label={`${period.label} ${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
-                        className={`min-h-[68px] sm:min-h-[76px] rounded-2xl border p-2 flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${getCellHeatClass(
-                          count,
-                          timeSummary.totalMembers,
-                          isMine
-                        )}`}
-                      >
-                        <span className="text-sm sm:text-base font-mono font-bold tabular-nums leading-none">
-                          {count}/{timeSummary.totalMembers}
-                        </span>
-                        <span className="text-[11px] font-medium leading-tight inline-flex items-center gap-0.5">
-                          {isMine ? (
-                            <>
-                              <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              <span>Rảnh</span>
-                            </>
-                          ) : isTop ? (
-                            <span>Đông nhất</span>
-                          ) : (
-                            <span className="opacity-75">Chọn</span>
-                          )}
-                        </span>
-                      </button>
+                        variant="grid"
+                        ariaLabel={`${period.label} ${day.fullLabel}: ${count} trên ${timeSummary.totalMembers} người rảnh${isMine ? ', bạn đã chọn' : ''}`}
+                        onSelect={handleSelectCell}
+                        onInspect={handleInspectCell}
+                      />
                     );
                   })}
                 </div>
@@ -281,7 +326,7 @@ export function TimeHeatmapStep({
               Nhiều người rảnh
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-3.5 h-3.5 rounded bg-emerald-700 ring-2 ring-orange-500 inline-block" />
+              <span className="w-3.5 h-3.5 rounded bg-emerald-700 border-2 border-orange-500 inline-block" />
               Bạn đã chọn ({myCount} {isDayOnlyMode ? 'ngày' : 'buổi'})
             </span>
           </div>

@@ -160,6 +160,20 @@ export default function App() {
   roomsRef.current = rooms;
 
   const plannerSyncTimerRef = useRef<number | null>(null);
+  const memberInputsSyncTimerRef = useRef<number | null>(null);
+  const pendingInputSeqRef = useRef<number>(0);
+  const pendingMemberInputsRef = useRef<{
+    roomCode: string;
+    uid: string;
+    displayName: string;
+    photoURL: string;
+    swipedCount: number;
+    availableSlots: string[];
+    hasSubmittedTime: boolean;
+    privateBudgetVnd: number | null;
+    seq: number;
+  } | null>(null);
+  const activeRoomRef = useRef<RoomData | null>(null);
   const publicCatalogRef = useRef<PublicCatalogData | null>(null);
   const [publicCatalog, setPublicCatalog] = useState<PublicCatalogData | null>(null);
 
@@ -495,6 +509,33 @@ export default function App() {
     };
   }, [rawActiveRoom, realtimeMembers, realtimeVotes, publicCatalog]);
 
+  activeRoomRef.current = activeRoom;
+
+  const flushPendingMemberInputs = useCallback(() => {
+    if (memberInputsSyncTimerRef.current !== null) {
+      window.clearTimeout(memberInputsSyncTimerRef.current);
+      memberInputsSyncTimerRef.current = null;
+    }
+    const pending = pendingMemberInputsRef.current;
+    if (!pending) return;
+
+    const sentSeq = pending.seq;
+    void syncRealtimeMemberInputs({
+      roomCode: pending.roomCode,
+      uid: pending.uid,
+      displayName: pending.displayName,
+      photoURL: pending.photoURL,
+      swipedCount: pending.swipedCount,
+      availableSlots: pending.availableSlots,
+      hasSubmittedTime: pending.hasSubmittedTime,
+      privateBudgetVnd: pending.privateBudgetVnd,
+    }).finally(() => {
+      if (pendingMemberInputsRef.current?.seq === sentSeq) {
+        pendingMemberInputsRef.current = null;
+      }
+    });
+  }, []);
+
   const activeMemberId = activeRoom ? activeMemberByRoom[activeRoom.code] : undefined;
   const currentMember = useMemo<MemberRecord | null>(() => {
     if (!activeRoom) return null;
@@ -663,7 +704,40 @@ export default function App() {
       (members) => {
         setRealtimeSyncStatus('live');
         setRealtimeSyncError(null);
-        setRealtimeMembers(members);
+        const pending = pendingMemberInputsRef.current;
+        if (pending && pending.roomCode.toUpperCase() === roomCode.toUpperCase()) {
+          const hasSelf = members.some((m) => m.uid === pending.uid);
+          const merged = hasSelf
+            ? members.map((m) =>
+                m.uid === pending.uid
+                  ? {
+                      ...m,
+                      availableSlots: pending.availableSlots,
+                      hasSubmittedTime: pending.hasSubmittedTime,
+                      privateBudgetVnd: pending.privateBudgetVnd,
+                    }
+                  : m
+              )
+            : [
+                ...members,
+                {
+                  uid: pending.uid,
+                  roomCode,
+                  displayName: pending.displayName,
+                  photoURL: pending.photoURL,
+                  isOnline: true,
+                  swipedCount: pending.swipedCount,
+                  availableSlots: pending.availableSlots,
+                  hasSubmittedTime: pending.hasSubmittedTime,
+                  privateBudgetVnd: pending.privateBudgetVnd,
+                  joinedAtMs: Date.now(),
+                  updatedAtMs: Date.now(),
+                },
+              ];
+          setRealtimeMembers(merged);
+        } else {
+          setRealtimeMembers(members);
+        }
       },
       handleSyncError
     );
@@ -695,9 +769,13 @@ export default function App() {
     );
 
     const handlePageHide = () => {
+      flushPendingMemberInputs();
       void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
     };
     const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        flushPendingMemberInputs();
+      }
       void setRealtimeMemberOnlineStatus(
         roomCode,
         user.uid,
@@ -709,6 +787,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      flushPendingMemberInputs();
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -718,7 +797,7 @@ export default function App() {
       unsubMessages();
       void setRealtimeMemberOnlineStatus(roomCode, user.uid, false);
     };
-  }, [authReady, user, activeNonDemoRoomCode, profile?.displayName, profile?.photoURL]);
+  }, [authReady, user, activeNonDemoRoomCode, profile?.displayName, profile?.photoURL, flushPendingMemberInputs]);
 
   // Automatic unanimous match detection across all connected members in a realtime room
   useEffect(() => {
@@ -858,7 +937,7 @@ export default function App() {
       roomCode: string,
       memberId: string,
       updater: (member: MemberRecord) => MemberRecord,
-      options?: { syncMemberInputs?: boolean }
+      options?: { syncMemberInputs?: boolean; immediate?: boolean }
     ) => {
       const target = roomsRef.current[roomCode];
       if (!target) return;
@@ -872,8 +951,14 @@ export default function App() {
       }
 
       if (!user) return;
+      const mergedActive =
+        activeRoomRef.current &&
+        activeRoomRef.current.code.toUpperCase() === roomCode.toUpperCase()
+          ? activeRoomRef.current
+          : null;
+      const existingInMerged = mergedActive?.members.find((m) => m.userId === user.uid);
       const existingInRoom = target.members.find((m) => m.userId === user.uid);
-      const baseMember: MemberRecord = existingInRoom ?? {
+      const baseMember: MemberRecord = existingInMerged ?? existingInRoom ?? {
         id: user.uid,
         userId: user.uid,
         nickname: (profile?.displayName || user.displayName || 'Thành viên').trim().slice(0, 24),
@@ -905,19 +990,71 @@ export default function App() {
       });
 
       if (options?.syncMemberInputs) {
-        void syncRealtimeMemberInputs({
+        const photoURL = nextMember.photoURL || profile?.photoURL || user.photoURL || '';
+        const swipedCount = Object.keys(nextMember.placeVotes).length;
+        const nextSeq = ++pendingInputSeqRef.current;
+
+        pendingMemberInputsRef.current = {
           roomCode,
           uid: user.uid,
           displayName: nextMember.nickname,
-          photoURL: nextMember.photoURL || profile?.photoURL || user.photoURL || '',
-          swipedCount: Object.keys(nextMember.placeVotes).length,
+          photoURL,
+          swipedCount,
           availableSlots: nextMember.availableSlots,
           hasSubmittedTime: nextMember.hasSubmittedTime,
           privateBudgetVnd: nextMember.privateBudgetVnd,
+          seq: nextSeq,
+        };
+
+        // Optimistically update realtimeMembers synchronously so Heatmap & Budget UI respond in 0ms
+        setRealtimeMembers((prev) => {
+          const exists = prev.some(
+            (rm) => rm.roomCode.toUpperCase() === roomCode.toUpperCase() && rm.uid === user.uid
+          );
+          if (exists) {
+            return prev.map((rm) =>
+              rm.roomCode.toUpperCase() === roomCode.toUpperCase() && rm.uid === user.uid
+                ? {
+                    ...rm,
+                    availableSlots: nextMember.availableSlots,
+                    hasSubmittedTime: nextMember.hasSubmittedTime,
+                    privateBudgetVnd: nextMember.privateBudgetVnd,
+                    updatedAtMs: Date.now(),
+                  }
+                : rm
+            );
+          }
+          return [
+            ...prev,
+            {
+              uid: user.uid,
+              roomCode,
+              displayName: nextMember.nickname,
+              photoURL,
+              isOnline: true,
+              swipedCount,
+              availableSlots: nextMember.availableSlots,
+              hasSubmittedTime: nextMember.hasSubmittedTime,
+              privateBudgetVnd: nextMember.privateBudgetVnd,
+              joinedAtMs: Date.now(),
+              updatedAtMs: Date.now(),
+            },
+          ];
         });
+
+        if (options.immediate) {
+          flushPendingMemberInputs();
+        } else {
+          if (memberInputsSyncTimerRef.current !== null) {
+            window.clearTimeout(memberInputsSyncTimerRef.current);
+          }
+          memberInputsSyncTimerRef.current = window.setTimeout(() => {
+            flushPendingMemberInputs();
+          }, 300);
+        }
       }
     },
-    [updateRoom, user, profile?.displayName, profile?.photoURL]
+    [updateRoom, user, profile?.displayName, profile?.photoURL, flushPendingMemberInputs]
   );
 
   // Auto-join & F5 recovery when a signed-in user opens a non-demo /room/:roomCode invite link.
@@ -1659,14 +1796,15 @@ export default function App() {
                 ),
               }));
             }}
-            onChangeStep={(step) =>
+            onChangeStep={(step) => {
+              flushPendingMemberInputs();
               setView({
                 kind: 'room',
                 roomCode: activeRoom.code,
                 step,
                 plannerTab: view.plannerTab,
-              })
-            }
+              });
+            }}
             onChangePlannerTab={(plannerTab) =>
               setView({
                 kind: 'room',

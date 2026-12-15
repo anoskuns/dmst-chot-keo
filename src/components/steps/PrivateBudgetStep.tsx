@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Lock, ShieldCheck } from 'lucide-react';
 import { MemberRecord, RoomData } from '../../types/room';
 import {
@@ -47,7 +47,22 @@ export function PrivateBudgetStep({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingAmountRef = useRef<number | null>(null);
+  const isLocalEditingRef = useRef(false);
+  const prevMemberIdRef = useRef(currentMember.id);
+  const onSaveBudgetRef = useRef(onSaveBudget);
+  onSaveBudgetRef.current = onSaveBudget;
+
   useEffect(() => {
+    const memberChanged = prevMemberIdRef.current !== currentMember.id;
+    prevMemberIdRef.current = currentMember.id;
+
+    // Never clobber local slider drag / manual typing when Firestore echoes back an older value
+    if (!memberChanged && isLocalEditingRef.current) {
+      return;
+    }
+
     const sampleHidden = Boolean(
       currentMember.isDemoSample &&
         currentMember.privateBudgetVnd !== null &&
@@ -62,7 +77,50 @@ export function PrivateBudgetStep({
     setSavedNotice(false);
   }, [currentMember.id, currentMember.isDemoSample, currentMember.privateBudgetVnd]);
 
-  const budgetSummary = calculateBudgetSummary(room);
+  // Flush any pending debounced slider value when leaving the Budget step
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (pendingAmountRef.current !== null && !room.isLocked) {
+        const toFlush = pendingAmountRef.current;
+        pendingAmountRef.current = null;
+        onSaveBudgetRef.current(toFlush);
+      }
+    };
+  }, [room.isLocked]);
+
+  const budgetSummary = useMemo(() => calculateBudgetSummary(room), [room]);
+
+  const commitBudgetNow = (amount: number) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingAmountRef.current = null;
+    isLocalEditingRef.current = false;
+    onSaveBudget(amount);
+    setSavedNotice(true);
+  };
+
+  const scheduleDebouncedBudgetSave = (amount: number) => {
+    pendingAmountRef.current = amount;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      const latest = pendingAmountRef.current;
+      pendingAmountRef.current = null;
+      isLocalEditingRef.current = false;
+      if (latest !== null) {
+        onSaveBudgetRef.current(latest);
+        setSavedNotice(true);
+      }
+    }, 350);
+  };
 
   const handleSave = (e?: FormEvent, goNext = false) => {
     if (e) e.preventDefault();
@@ -84,8 +142,7 @@ export function PrivateBudgetStep({
     }
 
     setError('');
-    onSaveBudget(parsed);
-    setSavedNotice(true);
+    commitBudgetNow(parsed);
 
     if (goNext) {
       onNextStep();
@@ -125,16 +182,24 @@ export function PrivateBudgetStep({
             valueVnd={currentMember.privateBudgetVnd}
             rawInput={rawInput}
             disabled={room.isLocked}
-            hideSelectedState={isSamplePreFilled && !savedNotice}
+            hideSelectedState={isSamplePreFilled && !savedNotice && !rawInput}
             error={error}
             onChangeAmount={(amount, formatted) => {
               if (room.isLocked) return;
+              isLocalEditingRef.current = true;
               setRawInput(formatted);
               setError('');
-              onSaveBudget(amount);
-              setSavedNotice(true);
+              setSavedNotice(false);
+              scheduleDebouncedBudgetSave(amount);
+            }}
+            onCommitAmount={(amount, formatted) => {
+              if (room.isLocked) return;
+              setRawInput(formatted);
+              setError('');
+              commitBudgetNow(amount);
             }}
             onChangeRawInput={(formatted) => {
+              isLocalEditingRef.current = true;
               setRawInput(formatted);
               setError('');
               setSavedNotice(false);

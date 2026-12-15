@@ -340,37 +340,60 @@ export function ResultsDashboardStep({
     });
   };
 
-  const canConfirmSelection = useMemo(() => {
+  // Effective choices used both for the top Hero preview and when confirming immediately
+  // (automatically falls back to Top 1 leaders so the host can confirm anytime even before selecting everything)
+  const effectivePlaceIdsForConfirm = useMemo(() => {
+    if (!showPlaces) return [];
+    if (validSelectedPlaceIds.length > 0) return validSelectedPlaceIds.slice(0, MAX_LOCK_CHOICES);
+    return defaultPlaceId ? [defaultPlaceId] : [];
+  }, [showPlaces, validSelectedPlaceIds, defaultPlaceId]);
+
+  const effectiveSlotKeysForConfirm = useMemo(() => {
+    if (!showTime) return [];
+    const maxSlots = showPlaces ? 1 : MAX_LOCK_CHOICES;
+    if (validSelectedSlotKeys.length > 0) return validSelectedSlotKeys.slice(0, maxSlots);
+    return defaultSlotKey ? [defaultSlotKey] : [];
+  }, [showTime, showPlaces, validSelectedSlotKeys, defaultSlotKey]);
+
+  const confirmPreviewSummary = useMemo(() => {
+    const parts: string[] = [];
     if (showPlaces) {
-      return (
-        validSelectedPlaceIds.length >= 1 &&
-        validSelectedPlaceIds.length <= MAX_LOCK_CHOICES
-      );
+      const placeNames = effectivePlaceIdsForConfirm
+        .map((id) => room.places.find((p) => p.id === id)?.name)
+        .filter((name): name is string => Boolean(name));
+      if (placeNames.length > 0) {
+        parts.push(placeNames.join(' & '));
+      }
     }
-    if (showTime && rankedSlots.length > 0) {
-      return (
-        validSelectedSlotKeys.length >= 1 &&
-        validSelectedSlotKeys.length <= MAX_LOCK_CHOICES
-      );
+    if (showTime) {
+      const slotLabels = effectiveSlotKeysForConfirm
+        .map((k) => timeSummary.slotStats[k]?.label)
+        .filter((label): label is string => Boolean(label));
+      if (slotLabels.length > 0) {
+        parts.push(slotLabels.join(' & '));
+      }
     }
-    return true;
-  }, [showPlaces, showTime, rankedSlots.length, validSelectedPlaceIds.length, validSelectedSlotKeys.length]);
+    if (showBudget && budgetSummary.submittedCount > 0) {
+      parts.push(`${budgetSummary.displayText}/người`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : 'Chốt theo dữ liệu hiện có của phòng';
+  }, [
+    showPlaces,
+    showTime,
+    showBudget,
+    effectivePlaceIdsForConfirm,
+    effectiveSlotKeysForConfirm,
+    room.places,
+    timeSummary.slotStats,
+    budgetSummary.submittedCount,
+    budgetSummary.displayText,
+  ]);
 
   const handleConfirmSubmit = () => {
     if (!currentMember.isHost) return;
 
-    if (showPlaces && validSelectedPlaceIds.length === 0) {
-      setSelectionHint('Vui lòng chọn ít nhất 1 địa điểm để chốt kèo.');
-      return;
-    }
-    if (!showPlaces && showTime && rankedSlots.length > 0 && validSelectedSlotKeys.length === 0) {
-      setSelectionHint('Vui lòng chọn ít nhất 1 khung giờ để chốt kèo.');
-      return;
-    }
-
     const chosenPlaces: ConfirmedPlaceChoice[] = showPlaces
-      ? validSelectedPlaceIds
-          .slice(0, MAX_LOCK_CHOICES)
+      ? effectivePlaceIdsForConfirm
           .map((id) => room.places.find((p) => p.id === id))
           .filter((p): p is NonNullable<typeof p> => Boolean(p))
           .map((p) => ({
@@ -381,14 +404,7 @@ export function ResultsDashboardStep({
           }))
       : [];
 
-    const effectiveSlotKeysToSave =
-      showTime && validSelectedSlotKeys.length > 0
-        ? validSelectedSlotKeys.slice(0, showPlaces ? 1 : MAX_LOCK_CHOICES)
-        : showTime && defaultSlotKey
-          ? [defaultSlotKey]
-          : [];
-
-    const chosenSlots: ConfirmedSlotChoice[] = effectiveSlotKeysToSave
+    const chosenSlots: ConfirmedSlotChoice[] = effectiveSlotKeysForConfirm
       .map((k) => timeSummary.slotStats[k])
       .filter((s): s is NonNullable<typeof s> => Boolean(s))
       .map((s) => ({ slotKey: s.slotKey, label: s.label }));
@@ -779,6 +795,76 @@ export function ResultsDashboardStep({
          ============================================================ */}
       {!room.confirmedPlan && (
         <>
+          {/* TOP HERO ACTION CARD — Prominent Green "Chốt kèo ngay" right at the top */}
+          {currentMember.isHost ? (
+            <div className="rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-emerald-50/40 p-4 sm:p-5 shadow-xs">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-mono font-bold tabular-nums whitespace-nowrap">
+                      {completedMembers}/{totalMembers} người đã xong
+                    </span>
+                    <span className="text-slate-600 font-medium">
+                      Chưa chọn hết vẫn chốt kèo được ngay
+                    </span>
+                  </div>
+                  <p className="text-sm sm:text-base font-bold text-slate-900 leading-snug line-clamp-2">
+                    <span className="text-emerald-800">Sắp chốt: </span>
+                    {confirmPreviewSummary}
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleConfirmSubmit}
+                    className="min-h-[52px] sm:min-h-[54px] px-6 sm:px-7 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-base sm:text-lg font-extrabold inline-flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all whitespace-nowrap shadow-md shadow-emerald-600/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                  >
+                    <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" />
+                    <span>
+                      {showPlaces && effectivePlaceIdsForConfirm.length === 2
+                        ? 'Chốt ngay 2 kèo'
+                        : 'Chốt kèo ngay'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleLock}
+                    className="min-h-[44px] sm:min-h-[54px] px-4 py-2.5 rounded-2xl bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                  >
+                    {room.isLocked ? (
+                      <>
+                        <Unlock className="w-4 h-4 shrink-0" />
+                        <span>Mở khóa</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>Tạm khóa</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-xs sm:text-sm text-slate-700 font-medium">
+                Chỉ chủ phòng ({hostMember?.nickname || 'Chủ phòng'}) mới có quyền chốt kèo cuối cùng.
+              </p>
+              {hostMember && onSwitchToHost && (
+                <button
+                  type="button"
+                  onClick={onSwitchToHost}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  Đổi sang Chủ phòng ({hostMember.nickname})
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Compact Single-Line Pending Nudge (only if current user missed a step) */}
           {myPendingStep && !room.isLocked && (
             <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-amber-950">
@@ -891,7 +977,7 @@ export function ResultsDashboardStep({
             </div>
           )}
 
-          {/* MAIN DECISION SURFACE: Sticky Confirm/Lock Bar at Top + Top-5 Collapsible Picker */}
+          {/* MAIN DECISION SURFACE: Top-5 Collapsible Picker */}
           <div className="bg-white rounded-2xl border border-slate-200">
             {/* Decision Header + Selection Counter */}
             <div className="p-4 sm:p-6 border-b border-slate-100 space-y-3 rounded-t-2xl">
@@ -900,20 +986,20 @@ export function ResultsDashboardStep({
                   <h3 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
                     {showPlaces
                       ? currentMember.isHost
-                        ? 'Chọn 1 hoặc 2 địa điểm để chốt kèo'
+                        ? 'Tùy chỉnh 1 hoặc 2 địa điểm muốn chốt'
                         : 'Kết quả bình chọn địa điểm'
                       : showTime
                         ? currentMember.isHost
-                          ? 'Chọn 1 hoặc 2 khung giờ để chốt kèo'
+                          ? 'Tùy chỉnh 1 hoặc 2 khung giờ muốn chốt'
                           : 'Kết quả bình chọn thời gian'
                         : 'Xác nhận chốt kèo'}
                   </h3>
                   <p className="text-xs text-slate-500">
                     {currentMember.isHost
                       ? showPlaces
-                        ? 'Chạm vào phương án bên dưới để chọn tối thiểu 1 và tối đa 2 kèo phù hợp nhất.'
+                        ? 'Mặc định tự chọn phương án dẫn đầu. Chạm bên dưới nếu bạn muốn đổi hoặc chọn tối đa 2 kèo.'
                         : showTime
-                          ? 'Chọn 1 hoặc 2 khung giờ thuận tiện nhất cho nhóm trước khi xác nhận.'
+                          ? 'Mặc định tự chọn khung giờ đông nhất. Chạm bên dưới để đổi nếu muốn.'
                           : 'Xác nhận mức ngân sách chung của nhóm.'
                       : 'Chủ phòng sẽ chọn 1–2 phương án cuối cùng để chốt kèo.'}
                   </p>
@@ -945,7 +1031,7 @@ export function ResultsDashboardStep({
                   <p className="text-xs font-semibold text-slate-700">Khung giờ dự kiến</p>
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
                     {rankedSlots.slice(0, 5).map((slot) => {
-                      const active = validSelectedSlotKeys[0] === slot.slotKey;
+                      const active = effectiveSlotKeysForConfirm[0] === slot.slotKey;
                       return (
                         <button
                           key={slot.slotKey}
@@ -967,80 +1053,6 @@ export function ResultsDashboardStep({
                       );
                     })}
                   </div>
-                </div>
-              )}
-            </div>
-
-            {/* Sticky Top Host Decision Action Bar — Always 1 Tap Away Without Scrolling */}
-            <div className="sticky top-15 z-20 px-4 py-3 sm:px-6 sm:py-3.5 bg-slate-50/95 backdrop-blur-md border-b border-slate-200/90 space-y-2.5">
-              {currentMember.isHost ? (
-                <>
-                  {showPlaces && (
-                    <div className="text-xs text-slate-600 truncate">
-                      {validSelectedPlaceIds.length > 0 ? (
-                        <>
-                          <span className="font-semibold text-slate-800">Đang chọn: </span>
-                          {validSelectedPlaceIds
-                            .map((id) => room.places.find((p) => p.id === id)?.name)
-                            .filter(Boolean)
-                            .join(' & ')}
-                        </>
-                      ) : (
-                        <span className="text-amber-800 font-medium">
-                          Chạm chọn 1 hoặc 2 địa điểm bên dưới để chốt kèo.
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={onToggleLock}
-                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-100 transition-colors whitespace-nowrap"
-                    >
-                      {room.isLocked ? (
-                        <>
-                          <Unlock className="w-4 h-4" />
-                          <span>Mở khóa bình chọn</span>
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="w-4 h-4" />
-                          <span>Tạm khóa phòng</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canConfirmSelection}
-                      onClick={handleConfirmSubmit}
-                      className="sm:min-w-[220px] min-h-[46px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shadow-xs"
-                    >
-                      <CheckCircle2 className="w-5 h-5 shrink-0" />
-                      <span>
-                        {showPlaces && validSelectedPlaceIds.length > 0
-                          ? `Xác nhận chốt ${validSelectedPlaceIds.length} kèo`
-                          : 'Xác nhận chốt kèo'}
-                      </span>
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <p className="text-xs sm:text-sm text-slate-600">
-                    Chỉ chủ phòng ({hostMember?.nickname || 'Chủ phòng'}) mới có quyền chốt kèo cuối cùng.
-                  </p>
-                  {hostMember && onSwitchToHost && (
-                    <button
-                      type="button"
-                      onClick={onSwitchToHost}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-                    >
-                      Đổi sang Chủ phòng ({hostMember.nickname})
-                    </button>
-                  )}
                 </div>
               )}
             </div>

@@ -50,6 +50,107 @@
   padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
 }
 
+/* Brand-consistent cross-browser range slider (separate WebKit & Firefox rules) */
+.budget-range-slider {
+  --slider-track-size: 8px;
+  --slider-thumb-size: 24px;
+  --slider-thumb-border: #c83b00;
+  --slider-thumb-bg: #ffffff;
+
+  appearance: none;
+  -webkit-appearance: none;
+  inline-size: 100%;
+  block-size: 2.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.budget-range-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.budget-range-slider:focus-visible {
+  outline: 2px solid var(--slider-thumb-border);
+  outline-offset: 4px;
+  border-radius: 999px;
+}
+
+/* WebKit / Blink */
+.budget-range-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.budget-range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border-radius: 50%;
+  border: 3px solid var(--slider-thumb-border);
+  background: var(--slider-thumb-bg);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18), 0 0 0 2px rgba(255, 255, 255, 0.9);
+  transition: transform 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.budget-range-slider:not(:disabled):hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 3px 10px rgba(200, 59, 0, 0.28), 0 0 0 4px rgba(234, 88, 12, 0.14);
+}
+
+.budget-range-slider:not(:disabled):active::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 4px 12px rgba(200, 59, 0, 0.35), 0 0 0 6px rgba(234, 88, 12, 0.18);
+}
+
+/* Firefox */
+.budget-range-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.budget-range-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: transparent;
+}
+
+.budget-range-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid var(--slider-thumb-border);
+  background: var(--slider-thumb-bg);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18), 0 0 0 2px rgba(255, 255, 255, 0.9);
+  transition: transform 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.budget-range-slider:not(:disabled):hover::-moz-range-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 3px 10px rgba(200, 59, 0, 0.28), 0 0 0 4px rgba(234, 88, 12, 0.14);
+}
+
+.budget-range-slider:not(:disabled):active::-moz-range-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 4px 12px rgba(200, 59, 0, 0.35), 0 0 0 6px rgba(234, 88, 12, 0.18);
+}
+
+/* Isolate layout/style recalculations inside the heatmap grid */
+.heatmap-grid-region {
+  contain: layout style;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
