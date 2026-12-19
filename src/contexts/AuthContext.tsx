@@ -11,6 +11,7 @@ import {
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
@@ -90,7 +91,7 @@ export function formatAuthError(error: unknown): string {
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
-      return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng bật cho phép cửa sổ bật lên (Popup) rồi bấm lại, hoặc đăng nhập bằng Email & Mật khẩu bên trên.';
+      return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy bấm biểu tượng chặn Popup ở góc phải thanh địa chỉ trình duyệt → chọn "Luôn cho phép cửa sổ bật lên" rồi bấm lại, hoặc dùng Email & Mật khẩu bên trên.';
     case 'auth/unauthorized-domain': {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       return `Tên miền${host ? ` "${host}"` : ' hiện tại'} chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).`;
@@ -120,6 +121,7 @@ interface AuthContextValue {
   roomHistory: UserRoomHistoryEntry[];
   favorites: UserFavorite[];
   authReady: boolean;
+  isGooglePopupReady: boolean;
   isFirebaseConfigured: boolean;
   isFirebaseReady: boolean;
   isAppCheckEnabled: boolean;
@@ -177,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
   const [profileCollectionsEnabled, setProfileCollectionsEnabled] = useState(false);
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
+  const [isGooglePopupReady, setIsGooglePopupReady] = useState(!isFirebaseReady);
   const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
   const ensuredProfileUidRef = useRef<string | null>(null);
   const reconciledHistoryCodesRef = useRef<Set<string>>(new Set());
@@ -203,11 +206,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!auth) {
       setAuthReady(true);
+      setIsGooglePopupReady(true);
       setUser(null);
       return;
     }
 
+    let cancelled = false;
+
+    // Pre-warm Firebase's browserPopupRedirectResolver (loads apis.google.com + __/auth/iframe)
+    // on page load so Desktop Chrome/Edge never lose the user-click gesture when calling signInWithPopup.
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setIsGooglePopupReady(true);
+    }, 2500);
+
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (!cancelled && result?.user) {
+          setUser(result.user);
+          setAuthReady(true);
+          setProfile((prev) =>
+            prev?.uid === result.user.uid ? prev : buildOptimisticProfile(result.user)
+          );
+          void ensureProfileDeduped(result.user).catch(() => {
+            // Retries automatically in profile subscription effect
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore when no redirect flow occurred
+      })
+      .finally(() => {
+        window.clearTimeout(fallbackTimer);
+        if (!cancelled) setIsGooglePopupReady(true);
+      });
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      if (cancelled) return;
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
@@ -226,8 +260,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    return () => unsub();
-  }, []);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [ensureProfileDeduped]);
 
   // Core lightweight login listeners: only profile + recent room history (always needed on Home/Room).
   // Heavy personal collections (trips & favorites) stay lazy until Profile/Solo is opened,
@@ -576,6 +614,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       roomHistory,
       favorites,
       authReady,
+      isGooglePopupReady,
       isFirebaseConfigured,
       isFirebaseReady,
       isAppCheckEnabled,
@@ -603,6 +642,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       roomHistory,
       favorites,
       authReady,
+      isGooglePopupReady,
       isPasswordAccount,
       signInWithGoogle,
       signInWithEmail,

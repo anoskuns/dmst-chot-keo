@@ -37,6 +37,7 @@ export function GoogleMark({ className = 'w-5 h-5 shrink-0' }: { className?: str
 export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) {
   const {
     signInWithGoogle,
+    isGooglePopupReady,
     isFirebaseReady,
     missingFirebaseEnvVars,
     firebaseInitError,
@@ -196,11 +197,11 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
                 <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={isGoogleLoading || isEmailBusy}
+                    disabled={isGoogleLoading || isEmailBusy || !isGooglePopupReady}
                     onClick={() => void handleGoogleSignIn()}
                     className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-3 active:scale-[0.99] transition-all shadow-xs disabled:opacity-60"
                   >
-                    {isGoogleLoading ? (
+                    {isGoogleLoading || !isGooglePopupReady ? (
                       <Loader2 className="w-5 h-5 animate-spin text-white" />
                     ) : (
                       <span className="w-6 h-6 rounded-lg bg-white inline-flex items-center justify-center shrink-0">
@@ -208,7 +209,11 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
                       </span>
                     )}
                     <span>
-                      {isGoogleLoading ? 'Đang kết nối Google...' : 'Đăng nhập với Google'}
+                      {isGoogleLoading
+                        ? 'Đang kết nối Google...'
+                        : !isGooglePopupReady
+                          ? 'Đang chuẩn bị đăng nhập Google...'
+                          : 'Đăng nhập với Google'}
                     </span>
                   </button>
                 </div>
