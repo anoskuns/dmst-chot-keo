@@ -5,19 +5,23 @@ import {
   Check,
   Copy,
   Heart,
+  HelpCircle,
   Loader2,
   Map as MapIcon,
   RotateCcw,
+  Search,
   Share2,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
+import { buildCategoryTree, CATEGORY_OPTIONS } from '../constants/placeTaxonomy';
 import { AREA_PRESETS, DEFAULT_ROOM_FEATURES, getMatchedPlaceCount } from '../data/demoData';
 import { RoomQrCode } from './RoomQrCode';
 import { useAuth } from '../contexts/AuthContext';
 import {
   fetchPublicCatalog,
   PublicCatalogData,
-  selectCatalogPlacesForRoom,
+  rankCatalogPlacesForRoom,
 } from '../services/publicCatalogService';
 import {
   ActivityType,
@@ -25,8 +29,10 @@ import {
   RoomData,
   RoomFeatures,
   RoomPriceTier,
+  SelectionMode,
   TimePeriod,
 } from '../types/room';
+import { extractIntentFromTitle } from '../utils/placeRanking';
 import {
   buildInviteLink,
   copyToClipboard,
@@ -35,7 +41,10 @@ import {
   TIME_PERIODS,
 } from '../utils/calculations';
 import { ScheduleSetupPicker } from './ScheduleSetupPicker';
+import { SelectionModeIntroModal } from './SelectionModeIntroModal';
 import { TripPlannerIntroModal } from './TripPlannerIntroModal';
+
+const GROUP_VOTE_INTRO_SEEN_KEY = 'chotkeo_group_vote_intro_seen_v1';
 
 function getDefaultUpcomingDateIsos(count = 3): string[] {
   const base = new Date();
@@ -58,6 +67,7 @@ interface CreateRoomViewProps {
     title: string;
     area: string;
     activities: ActivityType[];
+    selectionMode?: SelectionMode;
     tags?: string[];
     priceTier: PriceTierOption;
     maxPriceVnd?: number | null;
@@ -93,6 +103,7 @@ export function CreateRoomView({
 }: CreateRoomViewProps) {
   const { user, profile } = useAuth();
   const [title, setTitle] = useState('');
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('preset');
   const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
   const [areaNotice, setAreaNotice] = useState('');
   const [activities, setActivities] = useState<ActivityType[]>(['Ăn uống']);
@@ -104,6 +115,10 @@ export function CreateRoomView({
   const [timeSlots, setTimeSlots] = useState<TimePeriod[]>(() => [...TIME_PERIODS]);
   const [enableTripPlanner, setEnableTripPlanner] = useState(false);
   const [showTripPlannerIntro, setShowTripPlannerIntro] = useState(false);
+  const [selectionIntroModal, setSelectionIntroModal] = useState<{
+    open: boolean;
+    mode: SelectionMode;
+  }>({ open: false, mode: 'preset' });
   const [hostNickname, setHostNickname] = useState(
     () => profile?.displayName || user?.displayName || ''
   );
@@ -152,30 +167,72 @@ export function CreateRoomView({
     [catalog]
   );
 
-  const activityOptions = useMemo(
+  const categoryTree = useMemo(() => {
+    if (catalog && catalog.categories.length > 0) {
+      const tree = buildCategoryTree(catalog.categories);
+      if (tree.some((node) => node.children.length > 0)) {
+        return tree.map((node) => ({
+          parentName: node.parent.name,
+          parentSlug: node.parent.slug,
+          children: node.children.map((c) => ({ name: c.name, slug: c.slug })),
+        }));
+      }
+    }
+    return CATEGORY_OPTIONS.map((p) => ({
+      parentName: p.label,
+      parentSlug: p.slug,
+      children: p.subCategories.map((s) => ({ name: s.label, slug: s.slug })),
+    }));
+  }, [catalog]);
+
+  const detectedTitleIntent = useMemo(
     () =>
-      catalog && catalog.categories.length > 0
-        ? catalog.categories.map((c) => c.name)
-        : ACTIVITIES,
-    [catalog]
+      extractIntentFromTitle(
+        title,
+        catalog?.areas ?? [],
+        catalog?.categories ?? [],
+        catalog?.tags ?? []
+      ),
+    [title, catalog]
   );
+
+  const hasDetectedIntent =
+    detectedTitleIntent.detectedAreaNames.length > 0 ||
+    detectedTitleIntent.detectedCategoryNames.length > 0;
+
+  const handleApplyDetectedIntent = () => {
+    setSelectionMode('preset');
+    if (detectedTitleIntent.detectedAreaNames.length > 0) {
+      const matchedAreas = detectedTitleIntent.detectedAreaNames
+        .filter((name) => areaPresets.includes(name))
+        .slice(0, 2);
+      if (matchedAreas.length > 0) {
+        setSelectedAreas(matchedAreas);
+        setErrors((prev) => ({ ...prev, area: '' }));
+      }
+    }
+    if (detectedTitleIntent.detectedCategoryNames.length > 0) {
+      setActivities(detectedTitleIntent.detectedCategoryNames.slice(0, 4));
+    }
+  };
 
   const combinedAreaLabel = useMemo(() => selectedAreas.join(' · '), [selectedAreas]);
 
+  const matchedRanking = useMemo(() => {
+    if (!catalog) return null;
+    return rankCatalogPlacesForRoom(catalog.places, {
+      title,
+      area: combinedAreaLabel,
+      activities,
+      catalog,
+      maxCount: 60,
+    });
+  }, [catalog, title, combinedAreaLabel, activities]);
+
   const matchedPlaceCount = useMemo(() => {
-    const liveCount = catalog
-      ? selectCatalogPlacesForRoom(
-          catalog.places,
-          combinedAreaLabel,
-          activities,
-          60,
-          'all',
-          [],
-          null
-        ).length
-      : 0;
-    return liveCount > 0 ? liveCount : getMatchedPlaceCount(activities);
-  }, [catalog, combinedAreaLabel, activities]);
+    if (matchedRanking) return matchedRanking.primaryPlaces.length;
+    return getMatchedPlaceCount(activities);
+  }, [matchedRanking, activities]);
 
   const activeFeatureCount =
     Number(features.time) +
@@ -257,7 +314,9 @@ export function CreateRoomView({
     const nextErrors: Record<string, string> = {};
 
     if (!title.trim()) nextErrors.title = 'Nhập tên kèo.';
-    if (selectedAreas.length === 0) nextErrors.area = 'Chọn ít nhất 1 khu vực (tối đa 2).';
+    if (selectionMode === 'preset' && selectedAreas.length === 0) {
+      nextErrors.area = 'Chọn ít nhất 1 khu vực (tối đa 2), hoặc chuyển sang chế độ Cả nhóm cùng chốt.';
+    }
     if ((features.time || enableTripPlanner) && selectedDates.length === 0) {
       nextErrors.selectedDates = 'Chọn ít nhất 1 ngày dự kiến trên lịch.';
     }
@@ -305,8 +364,12 @@ export function CreateRoomView({
         selectedDates.length > 0 ? selectedDates : getDefaultUpcomingDateIsos(1);
       const room = await onCreateRoomSubmit({
         title: title.trim(),
-        area: combinedAreaLabel,
-        activities,
+        area:
+          selectionMode === 'group_vote' && selectedAreas.length === 0
+            ? 'Cả nhóm cùng chốt'
+            : combinedAreaLabel,
+        activities: selectionMode === 'group_vote' ? activities : activities,
+        selectionMode,
         tags: [],
         priceTier: 'all',
         maxPriceVnd: null,
@@ -519,8 +582,112 @@ export function CreateRoomView({
                 {errors.title}
               </p>
             )}
+            {hasDetectedIntent && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/80 px-3 py-2 text-xs text-orange-900">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                  <span>
+                    Gợi ý nhanh:{' '}
+                    <strong>
+                      {[
+                        ...detectedTitleIntent.detectedAreaNames,
+                        ...detectedTitleIntent.detectedCategoryNames,
+                      ].join(' · ')}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyDetectedIntent}
+                  className="px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-semibold whitespace-nowrap transition-colors"
+                >
+                  Áp dụng
+                </button>
+              </div>
+            )}
           </div>
 
+          {/* Selection Mode Toggle: Preset vs Group Vote (clean no-subtitle cards + fast-GIF '?' guide) */}
+          <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+            <span className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+              Cách chốt Khu vực & Món ăn / Hoạt động
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div
+                className={`relative rounded-xl border transition-all ${
+                  selectionMode === 'preset'
+                    ? 'border-orange-500 bg-white shadow-xs ring-1 ring-orange-500/30'
+                    : 'border-slate-200 bg-white/60 hover:bg-white'
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={selectionMode === 'preset'}
+                  onClick={() => setSelectionMode('preset')}
+                  className="w-full min-h-[50px] px-3.5 py-2.5 pr-11 text-left flex items-center gap-2 rounded-xl"
+                >
+                  <span className="text-sm font-bold text-slate-900">Chủ phòng chọn sẵn</span>
+                  {selectionMode === 'preset' && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Xem hướng dẫn Chủ phòng chọn sẵn"
+                  title="Xem nhanh cách hoạt động"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectionIntroModal({ open: true, mode: 'preset' });
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-slate-400 hover:text-orange-600 hover:bg-orange-50 inline-flex items-center justify-center transition-colors"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                className={`relative rounded-xl border transition-all ${
+                  selectionMode === 'group_vote'
+                    ? 'border-orange-500 bg-white shadow-xs ring-1 ring-orange-500/30'
+                    : 'border-slate-200 bg-white/60 hover:bg-white'
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={selectionMode === 'group_vote'}
+                  onClick={() => {
+                    setSelectionMode('group_vote');
+                    if (errors.area) setErrors((prev) => ({ ...prev, area: '' }));
+                    try {
+                      if (window.localStorage.getItem(GROUP_VOTE_INTRO_SEEN_KEY) !== '1') {
+                        window.localStorage.setItem(GROUP_VOTE_INTRO_SEEN_KEY, '1');
+                        setSelectionIntroModal({ open: true, mode: 'group_vote' });
+                      }
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className="w-full min-h-[50px] px-3.5 py-2.5 pr-11 text-left flex items-center gap-2 rounded-xl"
+                >
+                  <Users className="w-4 h-4 text-orange-600 shrink-0" />
+                  <span className="text-sm font-bold text-slate-900">Cả nhóm cùng chốt</span>
+                  {selectionMode === 'group_vote' && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Xem hướng dẫn Cả nhóm cùng chốt"
+                  title="Xem nhanh cách hoạt động"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectionIntroModal({ open: true, mode: 'group_vote' });
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-slate-400 hover:text-orange-600 hover:bg-orange-50 inline-flex items-center justify-center transition-colors"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {selectionMode === 'preset' && (
           <div
             ref={areaSectionRef}
             className={`space-y-2.5 sm:col-span-2 scroll-mt-24 rounded-2xl transition-colors ${
@@ -572,39 +739,90 @@ export function CreateRoomView({
               </p>
             )}
           </div>
+          )}
         </div>
 
-        {/* Multi-select Activities (Synced from Admin CMS) */}
-        <div className="space-y-2">
+        {/* 2-Tier Multi-select Activities (Synced from Admin CMS) */}
+        {selectionMode === 'preset' && (
+        <div className="space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900">
-              Loại hoạt động <span className="text-rose-600">*</span>
+              Danh mục & Món ăn chi tiết <span className="text-rose-600">*</span>
             </span>
             {features.places && (
               <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {matchedPlaceCount} địa điểm phù hợp
+                {matchedPlaceCount} địa điểm khớp chặt
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {activityOptions.map((item) => {
-              const active = activities.includes(item);
+          <div className="space-y-2.5">
+            {categoryTree.map((group) => {
+              const parentActive = activities.includes(group.parentName);
+              const anyChildActive = group.children.some((c) => activities.includes(c.name));
               return (
-                <button
-                  key={item}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleToggleActivity(item)}
-                  className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold border inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-                    active
-                      ? 'bg-orange-600 text-white border-orange-600'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                <div
+                  key={group.parentSlug}
+                  className={`rounded-2xl border p-3 transition-colors ${
+                    parentActive || anyChildActive
+                      ? 'border-orange-200 bg-orange-50/30'
+                      : 'border-slate-200 bg-white'
                   }`}
                 >
-                  {active && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
-                  <span>{item}</span>
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={parentActive}
+                    onClick={() => handleToggleActivity(group.parentName)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                      parentActive
+                        ? 'bg-orange-600 text-white border-orange-600'
+                        : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-orange-50 hover:text-orange-700'
+                    }`}
+                  >
+                    {parentActive && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                    <span>{group.parentName}</span>
+                  </button>
+
+                  {group.children.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {group.children.map((sub) => {
+                        const subActive = activities.includes(sub.name);
+                        return (
+                          <button
+                            key={sub.slug}
+                            type="button"
+                            aria-pressed={subActive}
+                            onClick={() => {
+                              setActivityNotice('');
+                              setActivities((prev) => {
+                                if (prev.includes(sub.name)) {
+                                  if (prev.length === 1) {
+                                    setActivityNotice('Chọn ít nhất 1 loại.');
+                                    return prev;
+                                  }
+                                  return prev.filter((a) => a !== sub.name);
+                                }
+                                // Selecting a specific sub-category removes the generic parent so filtering stays strict!
+                                const withoutGenericParent = prev.filter(
+                                  (a) => a !== group.parentName
+                                );
+                                return [...withoutGenericParent, sub.name];
+                              });
+                            }}
+                            className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border inline-flex items-center gap-1 transition-all whitespace-nowrap ${
+                              subActive
+                                ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-orange-300 hover:text-orange-700'
+                            }`}
+                          >
+                            {subActive && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                            <span>{sub.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -614,6 +832,7 @@ export function CreateRoomView({
             </p>
           )}
         </div>
+        )}
 
         {/* Unified Features Group: 3 Core Toggle Cards + Dedicated Long-Trip Add-on Row */}
         <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
@@ -819,6 +1038,19 @@ export function CreateRoomView({
           setShowTripPlannerIntro(false);
         }}
         onClose={() => setShowTripPlannerIntro(false)}
+      />
+
+      {/* Short-GIF Visual Intro Pop-up for Selection Mode (Preset vs Group Vote) */}
+      <SelectionModeIntroModal
+        open={selectionIntroModal.open}
+        initialMode={selectionIntroModal.mode}
+        onSelectMode={(mode) => {
+          setSelectionMode(mode);
+          if (mode === 'group_vote' && errors.area) {
+            setErrors((prev) => ({ ...prev, area: '' }));
+          }
+        }}
+        onClose={() => setSelectionIntroModal((prev) => ({ ...prev, open: false }))}
       />
     </main>
   );

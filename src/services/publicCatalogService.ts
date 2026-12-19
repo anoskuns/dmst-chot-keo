@@ -3,6 +3,7 @@ import { getTikTokPlayerUrl, isSafeTikTokEmbedUrl } from '../lib/mediaValidation
 import { getSupabaseClient, isSafeHttpUrl, isSupabaseConfigured } from '../lib/supabase';
 import { AnalyticsEventType } from '../types/admin';
 import { ActivityType, PlaceOption, PlaceRealVideo, RoomPriceTier } from '../types/room';
+import { rankPlacesForRoom, RoomRankingResult } from '../utils/placeRanking';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_KEY = 'chotkeo_analytics_session_v1';
@@ -20,12 +21,15 @@ export interface PublicCategoryOption {
   id: string;
   name: string;
   slug: string;
+  parent_id?: string | null;
+  synonyms?: string[];
 }
 
 export interface PublicTagOption {
   id: string;
   name: string;
   slug: string;
+  tag_group?: 'group_size' | 'budget' | 'utility';
 }
 
 export interface PublicCatalogData {
@@ -48,12 +52,16 @@ interface RawPublicPlace {
   max_price: number;
   price_unit: string;
   price_note: string;
+  price_range?: string;
+  capacity_note?: string;
+  is_featured?: boolean;
+  search_keywords?: string;
   thumbnail_url: string;
   areas: { name: string; slug: string } | { name: string; slug: string }[] | null;
   place_categories:
-    | { categories: { name: string; slug: string } | { name: string; slug: string }[] | null }[]
+    | { categories: { id?: string; name: string; slug: string; parent_id?: string | null } | { id?: string; name: string; slug: string; parent_id?: string | null }[] | null }[]
     | null;
-  place_tags: { tags: { name: string } | { name: string }[] | null }[] | null;
+  place_tags: { tags: { name: string; slug?: string } | { name: string; slug?: string }[] | null }[] | null;
   place_images: { image_url: string; is_thumbnail: boolean; display_order: number }[] | null;
   place_videos:
     | {
@@ -224,13 +232,15 @@ function normalizeVietnameseText(text: string): string {
 function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
   const areaObj = Array.isArray(row.areas) ? row.areas[0] : row.areas;
   const areaName = areaObj?.name || row.address || 'TP.HCM';
+  const areaSlug = areaObj?.slug || '';
 
-  const catNames = (row.place_categories ?? [])
-    .map((pc) => {
-      const c = Array.isArray(pc.categories) ? pc.categories[0] : pc.categories;
-      return c?.name || '';
-    })
-    .filter(Boolean);
+  const catEntries = (row.place_categories ?? [])
+    .map((pc) => (Array.isArray(pc.categories) ? pc.categories[0] : pc.categories))
+    .filter((c): c is { id?: string; name: string; slug: string; parent_id?: string | null } =>
+      Boolean(c && c.name)
+    );
+  const catNames = catEntries.map((c) => c.name);
+  const catSlugs = catEntries.map((c) => c.slug).filter(Boolean);
 
   const category = mapCategoryToActivityType(catNames);
 
@@ -300,9 +310,15 @@ function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
     name: row.name,
     category: catNames[0] || category,
     categoryNames: catNames.length > 0 ? catNames : [category],
+    categorySlugs: catSlugs,
     area: row.address ? `${areaName} · ${row.address}` : areaName,
+    areaSlug,
     priceMin: minPrice,
     priceMax: maxPrice,
+    priceRange: row.price_range || '',
+    capacityNote: row.capacity_note || '',
+    isFeatured: Boolean(row.is_featured),
+    searchKeywords: row.search_keywords || '',
     description: summaryText,
     highlight: row.price_note || (catNames.length > 0 ? catNames.join(' · ') : areaName),
     tags: tagNames.length > 0 ? tagNames : catNames.length > 0 ? catNames : [category],
@@ -325,12 +341,13 @@ function mapRawPlaceToOption(row: RawPublicPlace): PlaceOption {
   };
 }
 
-async function fetchCatalogFromEdgeApi(): Promise<PublicCatalogData | null> {
+async function fetchCatalogFromEdgeApi(bypassCache = false): Promise<PublicCatalogData | null> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 7000);
   try {
-    const res = await fetch('/api/public-catalog', {
+    const endpoint = bypassCache ? `/api/public-catalog?v=${Date.now()}` : '/api/public-catalog';
+    const res = await fetch(endpoint, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -384,20 +401,18 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
     try {
       // Primary path: Vercel Edge-cached API (s-maxage=300) so hundreds of concurrent users
       // hit CDN memory instead of Supabase Postgres directly.
-      if (!forceRefresh) {
-        const edgeCatalog = await fetchCatalogFromEdgeApi();
-        if (edgeCatalog) {
-          cachedCatalog = edgeCatalog;
-          writePersistedCatalog(edgeCatalog);
-          return cachedCatalog;
-        }
+      const edgeCatalog = await fetchCatalogFromEdgeApi(forceRefresh);
+      if (edgeCatalog) {
+        cachedCatalog = edgeCatalog;
+        writePersistedCatalog(edgeCatalog);
+        return cachedCatalog;
       }
 
       if (!isSupabaseConfigured) return cachedCatalog;
       const supabase = getSupabaseClient();
       if (!supabase) return cachedCatalog;
 
-      const [areasRes, categoriesRes, tagsRes, placesRes] = await Promise.all([
+      const [areasRes, categoriesResExt, tagsResExt, placesResExt] = await Promise.all([
         supabase
           .from('areas')
           .select('id, name, slug')
@@ -406,22 +421,46 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
           .order('name', { ascending: true }),
         supabase
           .from('categories')
-          .select('id, name, slug')
+          .select('id, name, slug, parent_id, synonyms')
           .eq('is_active', true)
           .order('display_order', { ascending: true })
           .order('name', { ascending: true }),
         supabase
           .from('tags')
-          .select('id, name, slug')
+          .select('id, name, slug, tag_group')
           .order('name', { ascending: true }),
         supabase
           .from('places')
           .select(
-            'id, name, short_description, description, address, area_id, google_maps_url, min_price, max_price, price_unit, price_note, thumbnail_url, areas(name, slug), place_categories(categories(name, slug)), place_tags(tags(name)), place_images(image_url, is_thumbnail, display_order), place_videos(id, title, source_type, source_url, embed_url, thumbnail_url, aspect_ratio, description, display_order, status)'
+            'id, name, short_description, description, address, area_id, google_maps_url, min_price, max_price, price_unit, price_note, price_range, capacity_note, is_featured, search_keywords, thumbnail_url, areas(name, slug), place_categories(categories(id, name, slug, parent_id)), place_tags(tags(name, slug)), place_images(image_url, is_thumbnail, display_order), place_videos(id, title, source_type, source_url, embed_url, thumbnail_url, aspect_ratio, description, display_order, status)'
           )
           .eq('status', 'published')
+          .order('is_featured', { ascending: false })
           .order('updated_at', { ascending: false }),
       ]);
+
+      const categoriesRes = categoriesResExt.error
+        ? await supabase
+            .from('categories')
+            .select('id, name, slug')
+            .eq('is_active', true)
+            .order('display_order', { ascending: true })
+            .order('name', { ascending: true })
+        : categoriesResExt;
+
+      const tagsRes = tagsResExt.error
+        ? await supabase.from('tags').select('id, name, slug').order('name', { ascending: true })
+        : tagsResExt;
+
+      const placesRes = placesResExt.error
+        ? await supabase
+            .from('places')
+            .select(
+              'id, name, short_description, description, address, area_id, google_maps_url, min_price, max_price, price_unit, price_note, thumbnail_url, areas(name, slug), place_categories(categories(name, slug)), place_tags(tags(name)), place_images(image_url, is_thumbnail, display_order), place_videos(id, title, source_type, source_url, embed_url, thumbnail_url, aspect_ratio, description, display_order, status)'
+            )
+            .eq('status', 'published')
+            .order('updated_at', { ascending: false })
+        : placesResExt;
 
       if (areasRes.error || placesRes.error) {
         return cachedCatalog;
@@ -511,8 +550,42 @@ function countMatchedTags(place: PlaceOption, selectedTags: string[]): number {
 }
 
 /**
- * Matches published Supabase places by area, dynamic Admin categories, tags, and price tier.
- * Returns all matching places up to the Firestore-safe cap (default 60).
+ * Strict-first catalog matcher for rooms.
+ * Respects room title intent (e.g. "Ăn lẩu") + Area AND Category/Sub-Category so off-topic
+ * places (e.g. Đà Lạt or trà sữa) never leak into a specific dish deck.
+ */
+export function rankCatalogPlacesForRoom(
+  catalogPlaces: PlaceOption[],
+  params: {
+    title?: string;
+    area: string;
+    activities: ActivityType[];
+    selectedSubCategories?: string[];
+    selectedTags?: string[];
+    priceTier?: RoomPriceTier;
+    customMaxPriceVnd?: number | null;
+    catalog?: PublicCatalogData | null;
+    maxCount?: number;
+  }
+): RoomRankingResult {
+  return rankPlacesForRoom(catalogPlaces, {
+    title: params.title,
+    area: params.area,
+    activities: params.activities,
+    selectedSubCategories: params.selectedSubCategories,
+    selectedTags: params.selectedTags,
+    priceTier: params.priceTier,
+    customMaxPriceVnd: params.customMaxPriceVnd,
+    catalogAreas: params.catalog?.areas ?? cachedCatalog?.areas ?? [],
+    catalogCategories: params.catalog?.categories ?? cachedCatalog?.categories ?? [],
+    catalogTags: params.catalog?.tags ?? cachedCatalog?.tags ?? [],
+    maxCount: params.maxCount,
+  });
+}
+
+/**
+ * Matches published Supabase places by area, dynamic Admin categories, title intent, tags, and price tier.
+ * Returns strictly matched places up to the Firestore-safe cap (default 60).
  */
 export function selectCatalogPlacesForRoom(
   catalogPlaces: PlaceOption[],
@@ -521,50 +594,19 @@ export function selectCatalogPlacesForRoom(
   maxCount = 60,
   priceTier: RoomPriceTier = 'all',
   selectedTags: string[] = [],
-  customMaxPriceVnd: number | null = null
+  customMaxPriceVnd: number | null = null,
+  roomTitle = ''
 ): PlaceOption[] {
-  if (catalogPlaces.length === 0) return [];
-  const areaTokens = area
-    .split(/[·,]/)
-    .map((part) => normalizeVietnameseText(part))
-    .filter((token) => token.length > 0);
-
-  const scored = catalogPlaces.map((place) => {
-    const normPlaceArea = normalizeVietnameseText(place.area);
-    const areaPrefix = normPlaceArea.split('·')[0].trim();
-    const areaMatch =
-      areaTokens.length > 0 &&
-      areaTokens.some(
-        (token) =>
-          normPlaceArea.includes(token) || (areaPrefix.length > 0 && token.includes(areaPrefix))
-      );
-    const activityMatch = matchesSelectedCategories(place, activities);
-    const tagHits = countMatchedTags(place, selectedTags);
-    const priceMatch = matchesRoomPriceTier(place, priceTier, customMaxPriceVnd);
-
-    let score = 0;
-    if (areaMatch) score += 50;
-    if (activityMatch) score += 35;
-    score += tagHits * 25;
-    if (priceTier !== 'all' && priceMatch) score += 25;
-    if ((place.realVideos?.length ?? 0) > 0) score += 10;
-    if (place.imageUrl) score += 5;
-
-    return { place, areaMatch, activityMatch, tagHits, priceMatch, score };
+  const result = rankCatalogPlacesForRoom(catalogPlaces, {
+    title: roomTitle,
+    area,
+    activities,
+    selectedTags,
+    priceTier,
+    customMaxPriceVnd,
+    maxCount,
   });
-
-  // Strict price filter when a specific price tier/custom max is selected (if any match exists)
-  const baseMatched = scored.filter(
-    (item) => item.areaMatch || item.activityMatch || item.tagHits > 0
-  );
-  const priceFiltered =
-    priceTier !== 'all' ? baseMatched.filter((item) => item.priceMatch) : baseMatched;
-  const finalPool = priceFiltered.length > 0 ? priceFiltered : baseMatched;
-
-  return finalPool
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxCount)
-    .map((item) => item.place);
+  return result.primaryPlaces;
 }
 
 export function selectCatalogPlacesForSolo(

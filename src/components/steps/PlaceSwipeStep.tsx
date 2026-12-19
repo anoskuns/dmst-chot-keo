@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
+  GroupPreferenceVote,
   MemberRecord,
+  PlaceOption,
   PlaceVoteValue,
   RealtimeRoomMember,
   RealtimeRoomVote,
@@ -28,9 +30,15 @@ import {
   calculatePlaceSummary,
   formatPriceRange,
 } from '../../utils/calculations';
-import { fetchPublicCatalog, trackPlaceAnalyticsEvent } from '../../services/publicCatalogService';
+import {
+  fetchPublicCatalog,
+  PublicCatalogData,
+  rankCatalogPlacesForRoom,
+  trackPlaceAnalyticsEvent,
+} from '../../services/publicCatalogService';
 import { PlaceImage } from '../PlaceImage';
 import { PlaceSwipeCard } from '../PlaceSwipeCard';
+import { GroupPreferenceVoteCard } from './GroupPreferenceVoteCard';
 
 interface PlaceSwipeStepProps {
   room: RoomData;
@@ -41,6 +49,13 @@ interface PlaceSwipeStepProps {
   realtimeVotes?: RealtimeRoomVote[];
   onVotePlace: (placeId: string, vote: PlaceVoteValue) => void;
   onClearPlaceVote: (placeId: string) => void;
+  onSavePreferenceVote?: (vote: GroupPreferenceVote) => void;
+  onLockGroupPreferences?: (params: {
+    area: string;
+    activities: string[];
+    places: PlaceOption[];
+  }) => void;
+  onExpandRoomPlaces?: (extraPlaces: PlaceOption[]) => void;
   onPrevStep?: () => void;
   onNextStep: () => void;
   onRequireAuth?: () => void;
@@ -71,6 +86,9 @@ export function PlaceSwipeStep({
   realtimeVotes = [],
   onVotePlace,
   onClearPlaceVote,
+  onSavePreferenceVote,
+  onLockGroupPreferences,
+  onExpandRoomPlaces,
   onPrevStep,
   onNextStep,
   onRequireAuth,
@@ -80,6 +98,8 @@ export function PlaceSwipeStep({
   const [sidebarTab, setSidebarTab] = useState<'mine' | 'leaderboard'>('mine');
   const [activeCategoryTab, setActiveCategoryTab] = useState<string>('all');
   const [adminCategoryNames, setAdminCategoryNames] = useState<string[]>([]);
+  const [liveCatalog, setLiveCatalog] = useState<PublicCatalogData | null>(null);
+  const [hasExpanded, setHasExpanded] = useState(false);
   const [historyIds, setHistoryIds] = useState<string[]>([]);
   const [reviewPlaceId, setReviewPlaceId] = useState<string | null>(null);
   const [exitDirection, setExitDirection] = useState<PlaceVoteValue | null>(null);
@@ -91,8 +111,11 @@ export function PlaceSwipeStep({
   useEffect(() => {
     let active = true;
     void fetchPublicCatalog().then((catalog) => {
-      if (active && catalog && catalog.categories.length > 0) {
-        setAdminCategoryNames(catalog.categories.map((c) => c.name));
+      if (active && catalog) {
+        setLiveCatalog(catalog);
+        if (catalog.categories.length > 0) {
+          setAdminCategoryNames(catalog.categories.map((c) => c.name));
+        }
       }
     });
     return () => {
@@ -107,7 +130,40 @@ export function PlaceSwipeStep({
     setHistoryIds([]);
     setExitDirection(null);
     setActiveCategoryTab('all');
+    setHasExpanded(false);
   }, [room.code, room.isDemo]);
+
+  // Preserve already-swiped IDs safely whenever room.places updates (e.g. after Group Vote lock or Opt-in Expand)
+  useEffect(() => {
+    const currentIds = room.places.map((p) => p.id);
+    setDeckOrder((prev) => {
+      const existingSet = new Set(prev);
+      const validExisting = prev.filter((id) => currentIds.includes(id));
+      const newlyAdded = currentIds.filter((id) => !existingSet.has(id));
+      if (newlyAdded.length === 0 && validExisting.length === prev.length) return prev;
+      return [...validExisting, ...newlyAdded];
+    });
+  }, [room.places]);
+
+  const isWaitingGroupPreferenceVote =
+    room.selectionMode === 'group_vote' && room.preferenceVotingStatus !== 'locked';
+
+  const optInExpandedCandidates = useMemo(() => {
+    if (isWaitingGroupPreferenceVote || hasExpanded || room.places.length >= 3 || !liveCatalog) {
+      return [];
+    }
+    const existingIds = new Set(room.places.map((p) => p.supabasePlaceId || p.id));
+    const ranked = rankCatalogPlacesForRoom(liveCatalog.places, {
+      title: room.title,
+      area: room.area,
+      activities: room.activities,
+      catalog: liveCatalog,
+      maxCount: 60,
+    });
+    return ranked.expandedPlaces.filter(
+      (p) => !existingIds.has(p.supabasePlaceId || p.id)
+    );
+  }, [isWaitingGroupPreferenceVote, hasExpanded, room.places, room.title, room.area, room.activities, liveCatalog]);
 
   const budgetSummary = calculateBudgetSummary(room);
   const placeSummary = calculatePlaceSummary(room, budgetSummary);
@@ -306,8 +362,63 @@ export function PlaceSwipeStep({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activePlace, room.isLocked, historyIds.length]);
 
+  if (isWaitingGroupPreferenceVote && onSavePreferenceVote && onLockGroupPreferences) {
+    return (
+      <section className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-orange-600 tabular-nums">
+              Bước {stepNumber} · Bình chọn Khu vực & Món/Hoạt động
+            </p>
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">
+              Chốt ý định cùng cả nhóm
+            </h2>
+          </div>
+          {onPrevStep && prevStepLabel && (
+            <button
+              type="button"
+              onClick={onPrevStep}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-700 inline-flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Quay lại {prevStepLabel}</span>
+            </button>
+          )}
+        </div>
+
+        <GroupPreferenceVoteCard
+          room={room}
+          currentMember={currentMember}
+          onSavePreferenceVote={onSavePreferenceVote}
+          onLockGroupPreferences={onLockGroupPreferences}
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-6">
+      {/* Opt-In Controlled Expansion Banner when < 3 strict matches exist */}
+      {optInExpandedCandidates.length > 0 && onExpandRoomPlaces && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-amber-900">
+            <strong>Đang lọc chặt theo đúng món/khu vực:</strong> Hiện có{' '}
+            <strong>{room.places.length} quán</strong> khớp chính xác. Bạn có muốn mở rộng thêm{' '}
+            <strong>{optInExpandedCandidates.length} quán cùng nhóm</strong> ở khu vực này không?
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setHasExpanded(true);
+              onExpandRoomPlaces(optInExpandedCandidates);
+            }}
+            className="h-9 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+          >
+            Mở rộng thêm quán cùng nhóm (+{optInExpandedCandidates.length})
+          </button>
+        </div>
+      )}
+
       {/* Header + Mode Switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

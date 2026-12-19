@@ -26,6 +26,8 @@ rules_version = '2';
 //   - filters: map (optional), placeIds: list<string> (optional, <= 60, immutable)
 //   - roomPhase: 'waiting' | 'swiping' | 'completed' (host-only update)
 //   - activity: string (1..80), activities: list<string> (<= 15)
+//   - selectionMode: 'preset' | 'group_vote' (optional, immutable)
+//   - preferenceVotingStatus: 'open' | 'locked' (optional, host-only update while active)
 //   - enableTimeStep: bool, enableTripPlanner: bool (optional), useTimeSlots: bool (optional)
 //   - features: map { time: bool, budget: bool, places: bool }
 //   - days: list (<= 35), timeSlots: list (optional, <= 12), places: list (<= 60)
@@ -44,6 +46,7 @@ rules_version = '2';
 //   - availableSlots: list<string> (optional, <= 350, item <= 64 chars, open-room update only)
 //   - hasSubmittedTime: bool (optional, open-room update only)
 //   - privateBudgetVnd: number (0..500000000) | null (optional, open-room update only)
+//   - preferenceVote: map { areas: list<string>(<=5), categories: list<string>(<=10), updatedAt: number } | null (optional, open-room update only)
 //   - joinedAt: timestamp (immutable), updatedAt: timestamp
 //
 // Subcollection: /rooms/{roomCode}/votes/{voteId} (Enrolled-Member Self-Owned; Host may delete on kick cleanup)
@@ -137,6 +140,34 @@ service cloud.firestore {
 
     function isValidStringList(arr, maxLen) {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidBoundedStringItem(arr, idx, maxItemLen) {
+      return arr.size() <= idx || (arr[idx] is string && arr[idx].size() >= 1 && arr[idx].size() <= maxItemLen);
+    }
+
+    function isValidPreferenceVote(pv) {
+      return pv is map &&
+        pv.keys().hasAll(['areas', 'categories', 'updatedAt']) &&
+        pv.keys().hasOnly(['areas', 'categories', 'updatedAt']) &&
+        pv.areas is list && pv.areas.size() <= 5 &&
+        isValidBoundedStringItem(pv.areas, 0, 120) &&
+        isValidBoundedStringItem(pv.areas, 1, 120) &&
+        isValidBoundedStringItem(pv.areas, 2, 120) &&
+        isValidBoundedStringItem(pv.areas, 3, 120) &&
+        isValidBoundedStringItem(pv.areas, 4, 120) &&
+        pv.categories is list && pv.categories.size() <= 10 &&
+        isValidBoundedStringItem(pv.categories, 0, 80) &&
+        isValidBoundedStringItem(pv.categories, 1, 80) &&
+        isValidBoundedStringItem(pv.categories, 2, 80) &&
+        isValidBoundedStringItem(pv.categories, 3, 80) &&
+        isValidBoundedStringItem(pv.categories, 4, 80) &&
+        isValidBoundedStringItem(pv.categories, 5, 80) &&
+        isValidBoundedStringItem(pv.categories, 6, 80) &&
+        isValidBoundedStringItem(pv.categories, 7, 80) &&
+        isValidBoundedStringItem(pv.categories, 8, 80) &&
+        isValidBoundedStringItem(pv.categories, 9, 80) &&
+        pv.updatedAt is number && pv.updatedAt >= 0;
     }
 
     function isValidRoomFeatures(features) {
@@ -288,6 +319,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'code', 'roomCode', 'ownerId', 'hostId', 'title', 'area', 'filters',
           'placeIds', 'roomPhase', 'activity', 'activities',
+          'selectionMode', 'preferenceVotingStatus',
           'enableTimeStep', 'enableTripPlanner', 'useTimeSlots', 'timeSlots',
           'features', 'days', 'places', 'members',
           'isLocked', 'isDemo', 'status', 'confirmedPlan', 'tripPlanner', 'createdAtIso',
@@ -304,6 +336,8 @@ service cloud.firestore {
         (!('roomPhase' in data) || data.roomPhase in ['waiting', 'swiping', 'completed']) &&
         data.activity is string && data.activity.size() >= 1 && data.activity.size() <= 80 &&
         isValidStringList(data.activities, 15) &&
+        (!('selectionMode' in data) || data.selectionMode in ['preset', 'group_vote']) &&
+        (!('preferenceVotingStatus' in data) || data.preferenceVotingStatus in ['open', 'locked']) &&
         data.enableTimeStep is bool &&
         (!('enableTripPlanner' in data) || data.enableTripPlanner is bool) &&
         (!('useTimeSlots' in data) || data.useTimeSlots is bool) &&
@@ -328,7 +362,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'roomCode', 'displayName', 'photoURL', 'isOnline', 'swipedCount',
-          'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd',
+          'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd', 'preferenceVote',
           'joinedAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == memberUid && data.uid == request.auth.uid && isValidId(data.uid) &&
@@ -340,6 +374,7 @@ service cloud.firestore {
         (!('availableSlots' in data) || (isValidStringList(data.availableSlots, 350) && (data.availableSlots.size() == 0 || data.availableSlots[0].size() <= 64))) &&
         (!('hasSubmittedTime' in data) || data.hasSubmittedTime is bool) &&
         (!('privateBudgetVnd' in data) || data.privateBudgetVnd == null || (data.privateBudgetVnd is number && data.privateBudgetVnd >= 0 && data.privateBudgetVnd <= 500000000)) &&
+        (!('preferenceVote' in data) || data.preferenceVote == null || isValidPreferenceVote(data.preferenceVote)) &&
         data.joinedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -506,6 +541,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         (!('hostId' in existing()) || incoming().hostId == existing().hostId) &&
         (!('placeIds' in existing()) || incoming().placeIds == existing().placeIds) &&
+        (!('selectionMode' in existing()) || ('selectionMode' in incoming() && incoming().selectionMode == existing().selectionMode)) &&
         incoming().code == existing().code &&
         incoming().createdAt == existing().createdAt &&
         incoming().createdAtIso == existing().createdAtIso &&
@@ -515,6 +551,12 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'members', 'isLocked', 'confirmedPlan', 'status', 'roomPhase', 'tripPlanner', 'updatedAt'
+            ])) ||
+          // Tier 1B (Host/Owner while active): Can lock Group Preference Vote and update consensus deck
+          (existing().ownerId == request.auth.uid &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'area', 'activity', 'activities', 'places', 'preferenceVotingStatus', 'updatedAt'
             ])) ||
           // Tier 2B (Enrolled Participant in Trip Planner): Can update Trip Planner items while active
           (isRoomMember(roomCode) &&
@@ -561,11 +603,11 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'photoURL', 'isOnline', 'updatedAt'
             ]) ||
-            // Schedule, budget, and swipe count updates only while room is open
+            // Schedule, budget, preference vote, and swipe count updates only while room is open
             (roomIsOpenForVoting(roomCode) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'photoURL', 'isOnline', 'swipedCount',
-                'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd', 'updatedAt'
+                'availableSlots', 'hasSubmittedTime', 'privateBudgetVnd', 'preferenceVote', 'updatedAt'
               ]))
           );
 

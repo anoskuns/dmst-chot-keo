@@ -10,6 +10,7 @@ import {
   requireSupabaseClient,
   slugifyVietnamese,
 } from '../lib/supabase';
+import { buildPlaceSearchKeywords, inferPriceRangeFromVnd } from '../constants/placeTaxonomy';
 import { invalidatePublicCatalogCache } from './publicCatalogService';
 import {
   AdminPlaceDetail,
@@ -20,8 +21,10 @@ import {
   PublishStatus,
 } from '../types/admin';
 
-const PLACE_COLUMNS =
+const PLACE_COLUMNS_LEGACY =
   'id, name, slug, short_description, description, address, area_id, latitude, longitude, google_maps_url, min_price, max_price, price_unit, price_note, thumbnail_url, status, created_by, updated_by, created_at, updated_at';
+const PLACE_COLUMNS_EXTENDED =
+  `${PLACE_COLUMNS_LEGACY}, price_range, capacity_note, is_featured, search_keywords`;
 
 interface RawPlaceListRow extends PlaceRow {
   areas: { name: string } | { name: string }[] | null;
@@ -33,12 +36,23 @@ interface RawPlaceListRow extends PlaceRow {
 
 export async function fetchAdminPlaces(): Promise<AdminPlaceWithRelations[]> {
   const supabase = requireSupabaseClient();
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('places')
     .select(
-      `${PLACE_COLUMNS}, areas(name), place_categories(category_id), place_tags(tag_id), place_images(id), place_videos(id)`
+      `${PLACE_COLUMNS_EXTENDED}, areas(name), place_categories(category_id), place_tags(tag_id), place_images(id), place_videos(id)`
     )
     .order('updated_at', { ascending: false });
+
+  if (error) {
+    const legacy = await supabase
+      .from('places')
+      .select(
+        `${PLACE_COLUMNS_LEGACY}, areas(name), place_categories(category_id), place_tags(tag_id), place_images(id), place_videos(id)`
+      )
+      .order('updated_at', { ascending: false });
+    data = legacy.data as typeof data;
+    error = legacy.error;
+  }
 
   if (error) {
     throw new Error(formatSupabaseError(error, 'Không thể tải danh sách địa điểm.'));
@@ -61,6 +75,10 @@ export async function fetchAdminPlaces(): Promise<AdminPlaceWithRelations[]> {
       max_price: Number(row.max_price) || 0,
       price_unit: row.price_unit,
       price_note: row.price_note,
+      price_range: row.price_range ?? '',
+      capacity_note: row.capacity_note ?? '',
+      is_featured: Boolean(row.is_featured),
+      search_keywords: row.search_keywords ?? '',
       thumbnail_url: row.thumbnail_url,
       status: row.status,
       created_by: row.created_by,
@@ -79,8 +97,8 @@ export async function fetchAdminPlaces(): Promise<AdminPlaceWithRelations[]> {
 export async function fetchAdminPlaceDetail(placeId: string): Promise<AdminPlaceDetail> {
   const supabase = requireSupabaseClient();
 
-  const [placeRes, catRes, tagRes, imgRes, vidRes] = await Promise.all([
-    supabase.from('places').select(PLACE_COLUMNS).eq('id', placeId).single(),
+  const [placeResExt, catRes, tagRes, imgRes, vidRes] = await Promise.all([
+    supabase.from('places').select(PLACE_COLUMNS_EXTENDED).eq('id', placeId).single(),
     supabase.from('place_categories').select('category_id').eq('place_id', placeId),
     supabase.from('place_tags').select('tag_id').eq('place_id', placeId),
     supabase
@@ -98,6 +116,15 @@ export async function fetchAdminPlaceDetail(placeId: string): Promise<AdminPlace
       .order('display_order', { ascending: true })
       .order('created_at', { ascending: false }),
   ]);
+
+  let placeRes = placeResExt;
+  if (placeRes.error) {
+    placeRes = (await supabase
+      .from('places')
+      .select(PLACE_COLUMNS_LEGACY)
+      .eq('id', placeId)
+      .single()) as typeof placeResExt;
+  }
 
   if (placeRes.error) {
     throw new Error(formatSupabaseError(placeRes.error, 'Không tìm thấy địa điểm này.'));
@@ -142,6 +169,10 @@ export interface SavePlaceInput {
   max_price: number;
   price_unit: string;
   price_note: string;
+  price_range?: string;
+  capacity_note?: string;
+  is_featured?: boolean;
+  extra_search_terms?: string[];
   thumbnail_url?: string;
   status: PublishStatus;
   category_ids: string[];
@@ -199,37 +230,86 @@ export async function saveAdminPlace(input: SavePlaceInput): Promise<PlaceRow> {
     updated_by: input.actorUserId,
   };
 
+  const resolvedPriceRange =
+    (input.price_range ?? '').trim() || inferPriceRangeFromVnd(minPrice, maxPrice);
+  const searchKeywords = buildPlaceSearchKeywords([
+    cleanName,
+    input.address,
+    input.short_description,
+    input.description,
+    input.capacity_note,
+    resolvedPriceRange,
+    ...(input.extra_search_terms ?? []),
+  ]);
+
+  const extendedPayload = {
+    ...basePayload,
+    price_range: resolvedPriceRange,
+    capacity_note: (input.capacity_note ?? '').trim(),
+    is_featured: Boolean(input.is_featured),
+    search_keywords: searchKeywords,
+  };
+
   let savedPlace: PlaceRow;
 
   if (input.id) {
-    const updatePayload =
-      input.thumbnail_url !== undefined ? { ...basePayload, thumbnail_url: thumbUrl } : basePayload;
-    const { data, error } = await supabase
+    const updateExt =
+      input.thumbnail_url !== undefined
+        ? { ...extendedPayload, thumbnail_url: thumbUrl }
+        : extendedPayload;
+    const extRes = await supabase
       .from('places')
-      .update(updatePayload)
+      .update(updateExt)
       .eq('id', input.id)
-      .select(PLACE_COLUMNS)
+      .select(PLACE_COLUMNS_EXTENDED)
       .single();
 
-    if (error) {
-      throw new Error(formatSupabaseError(error, 'Không thể cập nhật địa điểm.'));
+    if (!extRes.error) {
+      savedPlace = extRes.data as PlaceRow;
+    } else {
+      const updateLegacy =
+        input.thumbnail_url !== undefined
+          ? { ...basePayload, thumbnail_url: thumbUrl }
+          : basePayload;
+      const legacyRes = await supabase
+        .from('places')
+        .update(updateLegacy)
+        .eq('id', input.id)
+        .select(PLACE_COLUMNS_LEGACY)
+        .single();
+      if (legacyRes.error) {
+        throw new Error(formatSupabaseError(legacyRes.error, 'Không thể cập nhật địa điểm.'));
+      }
+      savedPlace = legacyRes.data as PlaceRow;
     }
-    savedPlace = data as PlaceRow;
   } else {
-    const { data, error } = await supabase
+    const extRes = await supabase
       .from('places')
       .insert({
-        ...basePayload,
+        ...extendedPayload,
         thumbnail_url: thumbUrl,
         created_by: input.actorUserId,
       })
-      .select(PLACE_COLUMNS)
+      .select(PLACE_COLUMNS_EXTENDED)
       .single();
 
-    if (error) {
-      throw new Error(formatSupabaseError(error, 'Không thể tạo địa điểm mới.'));
+    if (!extRes.error) {
+      savedPlace = extRes.data as PlaceRow;
+    } else {
+      const legacyRes = await supabase
+        .from('places')
+        .insert({
+          ...basePayload,
+          thumbnail_url: thumbUrl,
+          created_by: input.actorUserId,
+        })
+        .select(PLACE_COLUMNS_LEGACY)
+        .single();
+      if (legacyRes.error) {
+        throw new Error(formatSupabaseError(legacyRes.error, 'Không thể tạo địa điểm mới.'));
+      }
+      savedPlace = legacyRes.data as PlaceRow;
     }
-    savedPlace = data as PlaceRow;
   }
 
   // Sync M2M place_categories
@@ -288,7 +368,7 @@ export async function updatePlaceStatus(
     .from('places')
     .update({ status, updated_by: actorUserId })
     .eq('id', placeId)
-    .select(PLACE_COLUMNS)
+    .select(PLACE_COLUMNS_LEGACY)
     .single();
 
   if (error) {

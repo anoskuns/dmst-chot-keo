@@ -74,9 +74,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  const placesSelect = encodeURIComponent(
+  const placesSelectExtended = encodeURIComponent(
+    'id,name,short_description,description,address,area_id,google_maps_url,min_price,max_price,price_unit,price_note,price_range,capacity_note,is_featured,search_keywords,thumbnail_url,areas(name,slug),place_categories(categories(id,name,slug,parent_id)),place_tags(tags(id,name,slug,tag_group)),place_images(image_url,is_thumbnail,display_order),place_videos(id,title,source_type,source_url,embed_url,thumbnail_url,aspect_ratio,description,display_order,status)'
+  );
+  const placesSelectLegacy = encodeURIComponent(
     'id,name,short_description,description,address,area_id,google_maps_url,min_price,max_price,price_unit,price_note,thumbnail_url,areas(name,slug),place_categories(categories(name,slug)),place_tags(tags(name)),place_images(image_url,is_thumbnail,display_order),place_videos(id,title,source_type,source_url,embed_url,thumbnail_url,aspect_ratio,description,display_order,status)'
   );
+
+  const reqUrl = req.url || '';
+  const bypassCache = reqUrl.includes('v=') || reqUrl.includes('fresh=1');
 
   try {
     const [areas, categories, tags, places] = await Promise.all([
@@ -88,17 +94,35 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       fetchSupabaseRest<unknown[]>(
         supabaseUrl,
         supabaseAnonKey,
-        'categories?select=id,name,slug&is_active=eq.true&order=display_order.asc,name.asc'
-      ).catch(() => []),
+        'categories?select=id,name,slug,parent_id,synonyms&is_active=eq.true&order=display_order.asc,name.asc'
+      ).catch(() =>
+        fetchSupabaseRest<unknown[]>(
+          supabaseUrl,
+          supabaseAnonKey,
+          'categories?select=id,name,slug&is_active=eq.true&order=display_order.asc,name.asc'
+        ).catch(() => [])
+      ),
       fetchSupabaseRest<unknown[]>(
         supabaseUrl,
         supabaseAnonKey,
-        'tags?select=id,name,slug&order=name.asc'
-      ).catch(() => []),
+        'tags?select=id,name,slug,tag_group&order=name.asc'
+      ).catch(() =>
+        fetchSupabaseRest<unknown[]>(
+          supabaseUrl,
+          supabaseAnonKey,
+          'tags?select=id,name,slug&order=name.asc'
+        ).catch(() => [])
+      ),
       fetchSupabaseRest<unknown[]>(
         supabaseUrl,
         supabaseAnonKey,
-        `places?select=${placesSelect}&status=eq.published&order=updated_at.desc`
+        `places?select=${placesSelectExtended}&status=eq.published&order=is_featured.desc,updated_at.desc`
+      ).catch(() =>
+        fetchSupabaseRest<unknown[]>(
+          supabaseUrl,
+          supabaseAnonKey,
+          `places?select=${placesSelectLegacy}&status=eq.published&order=updated_at.desc`
+        )
       ),
     ]);
 
@@ -114,7 +138,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         places: Array.isArray(places) ? places : [],
         fetchedAt: Date.now(),
       },
-      'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+      bypassCache
+        ? 'no-store'
+        : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to fetch catalog';

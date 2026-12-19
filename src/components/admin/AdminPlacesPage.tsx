@@ -123,6 +123,34 @@ export function AdminPlacesPage() {
     return { all: places.length, published, draft, archived };
   }, [places]);
 
+  // Coverage Matrix (Area x Tier-1 Parent Category) for published places
+  const parentCategories = useMemo(() => {
+    const tier1 = categories.filter((c) => !c.parent_id && c.is_active);
+    return tier1.length > 0 ? tier1 : categories.filter((c) => c.is_active).slice(0, 5);
+  }, [categories]);
+
+  const activeAreas = useMemo(() => areas.filter((a) => a.is_active), [areas]);
+
+  const coverageMatrix = useMemo(() => {
+    const childToParent = new Map<string, string>();
+    for (const cat of categories) {
+      if (cat.parent_id) childToParent.set(cat.id, cat.parent_id);
+    }
+    const counts = new Map<string, number>();
+    for (const place of places) {
+      if (place.status !== 'published' || !place.area_id) continue;
+      const parentIds = new Set<string>();
+      for (const cid of place.category_ids) {
+        parentIds.add(childToParent.get(cid) ?? cid);
+      }
+      for (const pid of parentIds) {
+        const key = `${place.area_id}__${pid}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [places, categories]);
+
   const filteredPlaces = useMemo(() => {
     const query = search.trim().toLowerCase();
     return places.filter((place) => {
@@ -223,6 +251,84 @@ export function AdminPlacesPage() {
             <X className="w-4 h-4" />
           </button>
         </div>
+      )}
+
+      {/* Coverage Matrix (Area x Parent Category) */}
+      {!loading && activeAreas.length > 0 && parentCategories.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Ma trận độ phủ địa điểm đang xuất bản (Khu vực × Danh mục chính)
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Ô màu vàng có dưới 3 quán (cần nhập bổ sung). Nhấp vào ô để lọc nhanh bảng bên dưới.
+              </p>
+            </div>
+            {(areaFilter !== 'all' || categoryFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAreaFilter('all');
+                  setCategoryFilter('all');
+                }}
+                className="text-xs font-semibold text-orange-600 hover:text-orange-700 underline underline-offset-2"
+              >
+                Xóa bộ lọc ma trận
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-1.5 pr-3 text-left font-semibold">Khu vực</th>
+                  {parentCategories.map((cat) => (
+                    <th key={cat.id} className="py-1.5 px-2 text-center font-semibold whitespace-nowrap">
+                      {cat.name}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activeAreas.map((area) => (
+                  <tr key={area.id}>
+                    <td className="py-1.5 pr-3 font-medium text-slate-800 whitespace-nowrap">
+                      {area.name}
+                    </td>
+                    {parentCategories.map((cat) => {
+                      const count = coverageMatrix.get(`${area.id}__${cat.id}`) ?? 0;
+                      const isSelected = areaFilter === area.id && categoryFilter === cat.id;
+                      const isLow = count < 3;
+                      return (
+                        <td key={cat.id} className="py-1.5 px-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStatusFilter('published');
+                              setAreaFilter(isSelected ? 'all' : area.id);
+                              setCategoryFilter(isSelected ? 'all' : cat.id);
+                            }}
+                            className={`min-w-[44px] h-7 px-2 rounded-lg font-mono font-semibold tabular-nums transition-colors border ${
+                              isSelected
+                                ? 'border-orange-600 bg-orange-600 text-white'
+                                : isLow
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            }`}
+                            title={`${area.name} × ${cat.name}: ${count} quán đang xuất bản`}
+                          >
+                            {count}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
       {/* Top Status Tabs + Primary Action */}

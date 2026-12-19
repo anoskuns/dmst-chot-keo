@@ -36,6 +36,7 @@ import {
   addUserFavorite,
   deleteUserTrip,
   ensureUserProfile,
+  fetchSharedRoomFromFirestore,
   removeUserFavorite,
   sanitizeDocId,
   saveSharedRoomToFirestore,
@@ -46,7 +47,10 @@ import {
   updateUserTripStatus,
   upsertUserTripFromRoom,
 } from '../services/firestoreService';
-import { subscribeUserRoomHistory } from '../services/realtimeRoomService';
+import {
+  deleteUserRoomHistoryEntry,
+  subscribeUserRoomHistory,
+} from '../services/realtimeRoomService';
 import {
   RoomData,
   TripRole,
@@ -175,6 +179,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
   const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
   const ensuredProfileUidRef = useRef<string | null>(null);
+  const reconciledHistoryCodesRef = useRef<Set<string>>(new Set());
+  const reconciledTripIdsRef = useRef<Set<string>>(new Set());
 
   const enableProfileCollections = useCallback(() => {
     setProfileCollectionsEnabled(true);
@@ -222,6 +228,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthReady(true);
       if (!firebaseUser) {
         ensuredProfileUidRef.current = null;
+        reconciledHistoryCodesRef.current.clear();
+        reconciledTripIdsRef.current.clear();
         setProfile(null);
         setTrips([]);
         setRoomHistory([]);
@@ -304,6 +312,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       unsubFavs();
     };
   }, [authReady, user, profileCollectionsEnabled]);
+
+  // Automatically remove ghost rooms from `roomHistory` when the room was deleted from Firebase /rooms/{code}
+  useEffect(() => {
+    if (!authReady || !user || !isFirebaseReady || roomHistory.length === 0) return;
+    let cancelled = false;
+    const toCheck = roomHistory
+      .slice(0, 8)
+      .filter((entry) => entry.roomCode && !reconciledHistoryCodesRef.current.has(entry.roomCode));
+
+    if (toCheck.length === 0) return;
+
+    void Promise.all(
+      toCheck.map(async (entry) => {
+        const code = sanitizeDocId(entry.roomCode.toUpperCase());
+        reconciledHistoryCodesRef.current.add(entry.roomCode);
+        try {
+          const exists = await fetchSharedRoomFromFirestore(code);
+          if (!exists && !cancelled) {
+            await deleteUserRoomHistoryEntry(user.uid, code);
+            setRoomHistory((prev) => prev.filter((item) => item.roomCode !== entry.roomCode));
+          }
+        } catch {
+          // Network/offline error: do not delete user's history
+        }
+      })
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, roomHistory]);
+
+  // Automatically remove ghost rooms from `trips` (Hồ sơ kèo) when the room was deleted from Firebase /rooms/{code}
+  useEffect(() => {
+    if (!authReady || !user || !isFirebaseReady || !profileCollectionsEnabled || trips.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    const toCheck = trips.filter(
+      (trip) => trip.roomCode && !reconciledTripIdsRef.current.has(trip.id)
+    );
+    if (toCheck.length === 0) return;
+
+    void Promise.all(
+      toCheck.map(async (trip) => {
+        const code = sanitizeDocId(trip.roomCode.toUpperCase());
+        reconciledTripIdsRef.current.add(trip.id);
+        try {
+          const exists = await fetchSharedRoomFromFirestore(code);
+          if (!exists && !cancelled) {
+            await deleteUserTrip(user.uid, trip.id);
+            setTrips((prev) => prev.filter((item) => item.id !== trip.id));
+          }
+        } catch {
+          // Network/offline error: keep local trip intact
+        }
+      })
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, profileCollectionsEnabled, trips]);
 
   const signInWithGoogle = useCallback(
     async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
@@ -459,8 +530,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (options?.throwOnError) {
           const msg = err instanceof Error ? err.message : '';
           if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+            let debugDetail = '';
+            try {
+              const parsed = JSON.parse(msg) as { path?: string; operationType?: string; error?: string };
+              if (parsed.path) {
+                debugDetail = ` [${parsed.operationType ?? 'WRITE'} ${parsed.path}]`;
+              }
+            } catch {
+              // ignore non-JSON error
+            }
             throw new Error(
-              'Không có quyền ghi phòng lên Firebase Firestore (PERMISSION_DENIED). Hãy kiểm tra đã deploy firestore.rules mới nhất chưa.'
+              `Không có quyền ghi phòng lên Firebase Firestore (PERMISSION_DENIED)${debugDetail}. Nguyên nhân thường gặp: bản firestore.rules trên Firebase Console chưa cập nhật các trường mới (selectionMode, preferenceVotingStatus). Hãy copy toàn bộ file firestore.rules trong dự án → dán vào Firebase Console → Firestore Database → Rules → nhấn Publish rồi thử lại.`
             );
           }
           if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {

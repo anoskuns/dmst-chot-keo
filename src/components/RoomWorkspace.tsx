@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import {
   ConfirmedPlan,
+  GroupPreferenceVote,
   MemberRecord,
+  PlaceOption,
   PlaceVoteValue,
   PlannerTabId,
   RealtimeRoomMember,
@@ -61,6 +63,13 @@ interface RoomWorkspaceProps {
   onSaveBudget: (amountVnd: number) => void;
   onVotePlace: (placeId: string, vote: PlaceVoteValue) => void;
   onClearPlaceVote: (placeId: string) => void;
+  onSavePreferenceVote?: (vote: GroupPreferenceVote) => void;
+  onLockGroupPreferences?: (params: {
+    area: string;
+    activities: string[];
+    places: PlaceOption[];
+  }) => void;
+  onExpandRoomPlaces?: (extraPlaces: PlaceOption[]) => void;
   onToggleLock: () => void;
   onConfirmPlan: (plan: ConfirmedPlan) => void;
   onClearConfirmedPlan: () => void;
@@ -93,6 +102,9 @@ export function RoomWorkspace({
   onSaveBudget,
   onVotePlace,
   onClearPlaceVote,
+  onSavePreferenceVote,
+  onLockGroupPreferences,
+  onExpandRoomPlaces,
   onToggleLock,
   onConfirmPlan,
   onClearConfirmedPlan,
@@ -122,9 +134,16 @@ export function RoomWorkspace({
       icon: ShieldCheck,
     },
     places: {
-      label: 'Địa điểm',
-      shortLabel: 'Địa điểm',
+      label:
+        room.selectionMode === 'group_vote' && room.preferenceVotingStatus !== 'locked'
+          ? 'Vote khu & món'
+          : 'Địa điểm',
+      shortLabel:
+        room.selectionMode === 'group_vote' && room.preferenceVotingStatus !== 'locked'
+          ? 'Vote khu'
+          : 'Địa điểm',
       done:
+        !(room.selectionMode === 'group_vote' && room.preferenceVotingStatus !== 'locked') &&
         room.places.length > 0 &&
         Object.keys(currentMember.placeVotes).length >= room.places.length,
       icon: MapPin,
@@ -442,6 +461,9 @@ export function RoomWorkspace({
             realtimeVotes={realtimeVotes}
             onVotePlace={onVotePlace}
             onClearPlaceVote={onClearPlaceVote}
+            onSavePreferenceVote={onSavePreferenceVote}
+            onLockGroupPreferences={onLockGroupPreferences}
+            onExpandRoomPlaces={onExpandRoomPlaces}
             onPrevStep={prevStepId ? () => onChangeStep(prevStepId) : undefined}
             onNextStep={() => onChangeStep('results')}
             onRequireAuth={onRequireAuth}

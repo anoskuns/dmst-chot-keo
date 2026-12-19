@@ -26,11 +26,13 @@ import {
   fetchAreas,
   fetchCategories,
   fetchTags,
+  isCategoryMigration003Missing,
   updateArea,
   updateCategory,
   updateTag,
 } from '../../services/adminTaxonomyService';
 import { AreaRow, CategoryRow, TagRow } from '../../types/admin';
+import { AdminTaxonomyMigrationBanner } from './AdminTaxonomyMigrationBanner';
 
 type TaxonomyTab = 'areas' | 'categories' | 'tags';
 type ActiveFilter = 'all' | 'active' | 'inactive';
@@ -45,6 +47,9 @@ interface FormState {
   description: string;
   display_order: number;
   is_active: boolean;
+  parent_id: string;
+  synonymsText: string;
+  tag_group: 'group_size' | 'budget' | 'utility';
 }
 
 const EMPTY_FORM: FormState = {
@@ -55,6 +60,9 @@ const EMPTY_FORM: FormState = {
   description: '',
   display_order: 0,
   is_active: true,
+  parent_id: '',
+  synonymsText: '',
+  tag_group: 'utility',
 };
 
 function formatShortDate(iso: string): string {
@@ -202,6 +210,8 @@ export function AdminCategoriesPage() {
   const openEditModal = (item: AreaRow | CategoryRow | TagRow) => {
     if (!canEdit) return;
     const isRich = 'display_order' in item;
+    const catItem = 'parent_id' in item ? (item as CategoryRow) : null;
+    const tagItem = 'tag_group' in item ? (item as TagRow) : null;
     setForm({
       id: item.id,
       name: item.name,
@@ -210,6 +220,9 @@ export function AdminCategoriesPage() {
       description: isRich ? item.description : '',
       display_order: isRich ? item.display_order : 0,
       is_active: isRich ? item.is_active : true,
+      parent_id: catItem?.parent_id ?? '',
+      synonymsText: Array.isArray(catItem?.synonyms) ? catItem.synonyms.join(', ') : '',
+      tag_group: tagItem?.tag_group ?? 'utility',
     });
     setFormError('');
     setModalOpen(true);
@@ -272,6 +285,11 @@ export function AdminCategoriesPage() {
           showFeedback('success', `Đã thêm khu vực "${created.name}".`);
         }
       } else if (activeTab === 'categories') {
+        const parsedSynonyms = form.synonymsText
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        const parentId = form.parent_id && form.parent_id !== form.id ? form.parent_id : null;
         if (form.id) {
           const updated = await updateCategory(form.id, {
             name: cleanName,
@@ -279,6 +297,8 @@ export function AdminCategoriesPage() {
             description: form.description,
             display_order: form.display_order,
             is_active: form.is_active,
+            parent_id: parentId,
+            synonyms: parsedSynonyms,
           });
           setCategories((prev) =>
             prev
@@ -293,6 +313,8 @@ export function AdminCategoriesPage() {
             description: form.description,
             display_order: form.display_order,
             is_active: form.is_active,
+            parent_id: parentId,
+            synonyms: parsedSynonyms,
           });
           setCategories((prev) =>
             [...prev, created].sort(
@@ -303,7 +325,11 @@ export function AdminCategoriesPage() {
         }
       } else {
         if (form.id) {
-          const updated = await updateTag(form.id, { name: cleanName, slug: cleanSlug });
+          const updated = await updateTag(form.id, {
+            name: cleanName,
+            slug: cleanSlug,
+            tag_group: form.tag_group,
+          });
           setTags((prev) =>
             prev
               .map((row) => (row.id === updated.id ? updated : row))
@@ -311,7 +337,11 @@ export function AdminCategoriesPage() {
           );
           showFeedback('success', `Đã cập nhật tag "${updated.name}".`);
         } else {
-          const created = await createTag({ name: cleanName, slug: cleanSlug });
+          const created = await createTag({
+            name: cleanName,
+            slug: cleanSlug,
+            tag_group: form.tag_group,
+          });
           setTags((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
           showFeedback('success', `Đã thêm tag "${created.name}".`);
         }
@@ -510,6 +540,15 @@ export function AdminCategoriesPage() {
           )}
         </div>
       </div>
+
+      {activeTab === 'categories' &&
+        (isCategoryMigration003Missing() ||
+          (categories.length > 0 && categories.every((c) => !c.parent_id))) && (
+          <AdminTaxonomyMigrationBanner
+            schemaMissing={isCategoryMigration003Missing()}
+            onReload={() => void loadAll()}
+          />
+        )}
 
       {/* Main Single-Elevation Table Container */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -837,6 +876,82 @@ export function AdminCategoriesPage() {
                   Tự sinh không dấu từ tên; chỉ dùng chữ thường, số và dấu gạch ngang.
                 </p>
               </div>
+
+              {activeTab === 'categories' && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="tax-parent"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      Danh mục cha (Tầng 1)
+                    </label>
+                    <select
+                      id="tax-parent"
+                      value={form.parent_id}
+                      onChange={(e) => setForm((prev) => ({ ...prev, parent_id: e.target.value }))}
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-orange-500"
+                    >
+                      <option value="">— Là danh mục chính (Tầng 1) —</option>
+                      {categories
+                        .filter((c) => !c.parent_id && c.id !== form.id)
+                        .map((parent) => (
+                          <option key={parent.id} value={parent.id}>
+                            Thuộc nhóm: {parent.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="tax-synonyms"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      Từ khóa đồng nghĩa (nhận diện tự động từ tên kèo)
+                    </label>
+                    <input
+                      id="tax-synonyms"
+                      type="text"
+                      value={form.synonymsText}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, synonymsText: e.target.value }))
+                      }
+                      placeholder="VD: lau, an lau, lau bo, tokbokki, hotpot"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-orange-500"
+                    />
+                    <p className="mt-1 text-xs text-slate-500">
+                      Ngăn cách bằng dấu phẩy. Dùng để tự lọc đúng món khi User đặt tên kèo.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {activeTab === 'tags' && (
+                <div>
+                  <label
+                    htmlFor="tax-tag-group"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    Nhóm Tag ngữ cảnh (Tầng 3)
+                  </label>
+                  <select
+                    id="tax-tag-group"
+                    value={form.tag_group}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        tag_group: e.target.value as 'group_size' | 'budget' | 'utility',
+                      }))
+                    }
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-orange-500"
+                  >
+                    <option value="group_size">Quy mô nhóm (Nhóm nhỏ / Nhóm đông / Phòng riêng)</option>
+                    <option value="budget">Ngân sách (Dưới 50k / 50k–150k...)</option>
+                    <option value="utility">Tiện ích (Giá SV / Mở khuya / Gửi xe...)</option>
+                  </select>
+                </div>
+              )}
 
               {hasOrderAndStatus && (
                 <>

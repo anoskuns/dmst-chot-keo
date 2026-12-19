@@ -40,6 +40,7 @@ import {
 import {
   fetchSharedRoomFromFirestore,
   subscribeSharedRoomFromFirestore,
+  updateSharedRoomPreferences,
 } from './services/firestoreService';
 import {
   fetchPublicCatalog,
@@ -66,7 +67,9 @@ import {
   ActivityType,
   AppView,
   ConfirmedPlan,
+  GroupPreferenceVote,
   MemberRecord,
+  PlaceOption,
   PlaceVoteValue,
   PlannerTabId,
   ProfileTabId,
@@ -76,6 +79,7 @@ import {
   RoomData,
   RoomFeatures,
   RoomFilters,
+  SelectionMode,
   TimePeriod,
   TripPlannerData,
 } from './types/room';
@@ -470,6 +474,10 @@ export default function App() {
         availableSlots: mergedSlots,
         hasSubmittedTime: mergedHasTime,
         privateBudgetVnd: mergedBudget,
+        preferenceVote:
+          rtMember && rtMember.preferenceVote !== undefined
+            ? rtMember.preferenceVote
+            : member.preferenceVote,
         placeVotes: rtVotes ? { ...member.placeVotes, ...rtVotes } : member.placeVotes,
       };
     });
@@ -489,6 +497,7 @@ export default function App() {
         availableSlots: rm.availableSlots ?? [],
         hasSubmittedTime: rm.hasSubmittedTime ?? (rm.availableSlots?.length ?? 0) > 0,
         privateBudgetVnd: rm.privateBudgetVnd ?? null,
+        preferenceVote: rm.preferenceVote ?? null,
         placeVotes: votesByUid.get(rm.uid) ?? {},
       });
     }
@@ -1295,6 +1304,7 @@ export default function App() {
     title: string;
     area: string;
     activities: ActivityType[];
+    selectionMode?: SelectionMode;
     tags?: string[];
     priceTier: NonNullable<RoomFilters['priceTier']>;
     maxPriceVnd?: number | null;
@@ -1333,8 +1343,14 @@ export default function App() {
       setPublicCatalog(freshCatalog);
     }
 
+    const selectionMode: SelectionMode =
+      params.selectionMode === 'group_vote' ? 'group_vote' : 'preset';
+
     const matchedPlaces = params.features.places
       ? (() => {
+          if (selectionMode === 'group_vote') {
+            return catalogPlaces.slice(0, 60);
+          }
           const livePlaces = selectCatalogPlacesForRoom(
             catalogPlaces,
             params.area,
@@ -1342,7 +1358,8 @@ export default function App() {
             60,
             params.priceTier,
             params.tags ?? [],
-            params.maxPriceVnd ?? null
+            params.maxPriceVnd ?? null,
+            params.title
           );
           // Use all matching real Admin places when available (up to 60);
           // only fall back to local sample places if Supabase has 0 matching places.
@@ -1371,6 +1388,8 @@ export default function App() {
       roomPhase: 'waiting',
       activity: safeActivities[0],
       activities: safeActivities,
+      selectionMode,
+      preferenceVotingStatus: selectionMode === 'group_vote' ? 'open' : 'locked',
       enableTimeStep: params.features.time,
       enableTripPlanner: params.enableTripPlanner,
       features: { ...params.features },
@@ -2037,6 +2056,62 @@ export default function App() {
                   photoURL: profile?.photoURL || user.photoURL || '',
                   swipedCount: nextSwipedCount,
                 });
+              }
+            }}
+            onSavePreferenceVote={(vote: GroupPreferenceVote) => {
+              if (!activeRoom || !currentMember) return;
+              updateRoom(activeRoom.code, (room) => ({
+                ...room,
+                members: room.members.map((m) =>
+                  m.id === currentMember.id || (user && m.userId === user.uid)
+                    ? { ...m, preferenceVote: vote }
+                    : m
+                ),
+              }));
+              if (!activeRoom.isDemo && user) {
+                void syncRealtimeMemberInputs({
+                  roomCode: activeRoom.code,
+                  uid: user.uid,
+                  displayName: currentMember.nickname,
+                  photoURL: currentMember.photoURL || '',
+                  swipedCount: Object.keys(currentMember.placeVotes).length,
+                  preferenceVote: vote,
+                });
+              }
+            }}
+            onLockGroupPreferences={({ area, activities, places }) => {
+              if (!activeRoom) return;
+              const updated: RoomData = {
+                ...activeRoom,
+                area,
+                activity: activities[0] || activeRoom.activity,
+                activities,
+                places,
+                preferenceVotingStatus: 'locked',
+              };
+              updateRoom(activeRoom.code, () => updated);
+              if (!activeRoom.isDemo && user) {
+                void updateSharedRoomPreferences(updated, user.uid);
+              }
+            }}
+            onExpandRoomPlaces={(extraPlaces: PlaceOption[]) => {
+              if (!activeRoom || extraPlaces.length === 0) return;
+              const existingIds = new Set(activeRoom.places.map((p) => p.id));
+              const mergedPlaces = [
+                ...activeRoom.places,
+                ...extraPlaces.filter((p) => !existingIds.has(p.id)),
+              ].slice(0, 60);
+              const updated: RoomData = {
+                ...activeRoom,
+                places: mergedPlaces,
+              };
+              updateRoom(activeRoom.code, () => updated);
+              if (
+                !activeRoom.isDemo &&
+                user &&
+                (activeRoom.ownerId === user.uid || activeRoom.hostId === user.uid)
+              ) {
+                void updateSharedRoomPreferences(updated, user.uid);
               }
             }}
             onToggleLock={() => {

@@ -516,6 +516,13 @@ function hydrateSharedRoomDoc(d: Record<string, unknown>, fallbackCode: string):
     activities: Array.isArray(d.activities)
       ? (d.activities as RoomData['activities'])
       : ['Ăn uống'],
+    selectionMode: d.selectionMode === 'group_vote' ? 'group_vote' : 'preset',
+    preferenceVotingStatus:
+      d.preferenceVotingStatus === 'open' || d.preferenceVotingStatus === 'locked'
+        ? d.preferenceVotingStatus
+        : d.selectionMode === 'group_vote'
+          ? 'open'
+          : 'locked',
     enableTimeStep: Boolean(d.enableTimeStep),
     enableTripPlanner: Boolean(d.enableTripPlanner),
     features: (d.features as RoomData['features']) || { time: true, budget: true, places: true },
@@ -634,6 +641,13 @@ export async function saveSharedRoomToFirestore(
         roomPhase: room.roomPhase || 'waiting',
         activity: clampString(room.activity, 80, 'Ăn uống'),
         activities: (room.activities || [room.activity]).slice(0, 15),
+        selectionMode: room.selectionMode === 'group_vote' ? 'group_vote' : 'preset',
+        preferenceVotingStatus:
+          room.selectionMode === 'group_vote'
+            ? room.preferenceVotingStatus === 'locked'
+              ? 'locked'
+              : 'open'
+            : 'locked',
         enableTimeStep: Boolean(room.enableTimeStep),
         enableTripPlanner: Boolean(room.enableTripPlanner),
         features: safeFeatures,
@@ -656,6 +670,30 @@ export async function saveSharedRoomToFirestore(
 
       await setDoc(ref, createPayload);
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateSharedRoomPreferences(
+  room: RoomData,
+  currentUid: string
+): Promise<void> {
+  if (room.isDemo || !db) return;
+  if (room.ownerId && room.ownerId !== currentUid && room.hostId !== currentUid) return;
+  const code = sanitizeDocId(room.code);
+  const path = `rooms/${code}`;
+  const ref = doc(db, 'rooms', code);
+  const safePlaces = JSON.parse(JSON.stringify(room.places.slice(0, 60))) as RoomData['places'];
+  try {
+    await updateDoc(ref, {
+      area: clampString(room.area, 120, 'TP.HCM'),
+      activity: clampString(room.activity, 80, 'Ăn uống'),
+      activities: (room.activities || [room.activity]).slice(0, 15),
+      places: safePlaces,
+      preferenceVotingStatus: room.preferenceVotingStatus === 'locked' ? 'locked' : 'open',
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

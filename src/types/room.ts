@@ -61,9 +61,19 @@ export interface PlaceOption {
   category: ActivityType;
   /** Exact category names assigned in Supabase Admin CMS (supports multi-category matching) */
   categoryNames?: string[];
+  /** Exact category slugs (parent + sub-categories) from Supabase Admin CMS */
+  categorySlugs?: string[];
   area: string;
+  /** Area slug from Supabase areas table */
+  areaSlug?: string;
   priceMin: number;
   priceMax: number;
+  priceRange?: string;
+  capacityNote?: string;
+  isFeatured?: boolean;
+  searchKeywords?: string;
+  /** Marked true when user explicitly opted in to expand beyond strict filter */
+  isExpandedFallback?: boolean;
   description: string;
   highlight: string;
   tags: string[];
@@ -75,6 +85,14 @@ export interface PlaceOption {
   galleryImages?: string[];
   imageUrl: string;
   fallbackTone: 'orange' | 'emerald' | 'sky' | 'amber' | 'rose' | 'indigo';
+}
+
+export type SelectionMode = 'preset' | 'group_vote';
+
+export interface GroupPreferenceVote {
+  areas: string[];
+  categories: string[];
+  updatedAt: number;
 }
 
 export interface MemberRecord {
@@ -91,6 +109,8 @@ export interface MemberRecord {
   hasSubmittedTime: boolean;
   /** Private max budget in VND. NEVER render paired with nickname in UI. */
   privateBudgetVnd: number | null;
+  /** Optional group preference vote (areas + categories/sub-categories) when room is in group_vote mode */
+  preferenceVote?: GroupPreferenceVote | null;
   /** Map of placeId -> 'like' | 'skip'. Unvoted places are omitted. */
   placeVotes: Record<string, PlaceVoteValue>;
 }
@@ -127,6 +147,7 @@ export interface RealtimeRoomMember {
   availableSlots?: string[];
   hasSubmittedTime?: boolean;
   privateBudgetVnd?: number | null;
+  preferenceVote?: GroupPreferenceVote | null;
   joinedAtMs: number;
   updatedAtMs: number;
 }
@@ -319,6 +340,10 @@ export interface RoomData {
   activity: ActivityType;
   /** One or more selected activities used to match recommended venues */
   activities: ActivityType[];
+  /** Preset (host chose upfront) vs Group Vote (whole group votes on area & sub-category first) */
+  selectionMode?: SelectionMode;
+  /** Status of the Group Preference Vote step before unlocking/filtering the swipe deck */
+  preferenceVotingStatus?: 'open' | 'locked';
   /** Synced with features.time for backwards compatibility */
   enableTimeStep: boolean;
   /** Optional multi-day Trip Planner mode configured at room creation */

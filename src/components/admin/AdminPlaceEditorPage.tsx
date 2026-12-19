@@ -6,22 +6,32 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clipboard,
   ExternalLink,
   History,
   Image as ImageIcon,
+  Link2,
   Loader2,
   MapPin,
   Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Star,
   Trash2,
   Upload,
   Video,
   X,
 } from 'lucide-react';
+import { buildCategoryTree, inferPriceRangeFromVnd } from '../../constants/placeTaxonomy';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
+import {
+  compressImageToWebp,
+  extractImagesFromClipboard,
+  fetchRemoteImageAsFile,
+} from '../../lib/imagePasteHelper';
 import { formatFileSize, parseTikTokUrl, validateImageFile } from '../../lib/mediaValidation';
+import { extractIntentFromTitle } from '../../utils/placeRanking';
 import { navigateTo } from '../../lib/navigation';
 import { isSafeHttpUrl, slugifyVietnamese } from '../../lib/supabase';
 import {
@@ -32,7 +42,8 @@ import {
   setPrimaryPlaceImage,
   uploadPlaceImages,
 } from '../../services/adminPlacesService';
-import { fetchAreas, fetchCategories, fetchTags } from '../../services/adminTaxonomyService';
+import { fetchAreas, fetchCategories, fetchTags, isCategoryMigration003Missing } from '../../services/adminTaxonomyService';
+import { AdminTaxonomyMigrationBanner } from './AdminTaxonomyMigrationBanner';
 import { saveAdminVideo } from '../../services/adminVideosService';
 import {
   AreaRow,
@@ -71,6 +82,8 @@ interface PlaceFormState {
   max_price: string;
   price_unit: string;
   price_note: string;
+  capacity_note: string;
+  is_featured: boolean;
   status: PublishStatus;
   category_ids: string[];
   tag_ids: string[];
@@ -217,6 +230,8 @@ const INITIAL_FORM: PlaceFormState = {
   max_price: '0',
   price_unit: 'đồng/người',
   price_note: '',
+  capacity_note: '',
+  is_featured: false,
   status: 'published',
   category_ids: [],
   tag_ids: [],
@@ -264,6 +279,11 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
   const [quickTikTokUrl, setQuickTikTokUrl] = useState('');
   const [quickTikTokTitle, setQuickTikTokTitle] = useState('');
   const [addingTikTok, setAddingTikTok] = useState(false);
+
+  // Quick Image URL Mirror state (paste link -> save to Supabase Storage)
+  const [pasteImageUrl, setPasteImageUrl] = useState('');
+  const [importingImageUrl, setImportingImageUrl] = useState(false);
+  const [autoSuggestHint, setAutoSuggestHint] = useState('');
 
   // UX enhancements & local draft autosave
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -331,6 +351,8 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
           max_price: vndToKString(detail.max_price),
           price_unit: detail.price_unit || 'đồng/người',
           price_note: detail.price_note,
+          capacity_note: detail.capacity_note ?? '',
+          is_featured: Boolean(detail.is_featured),
           status: detail.status,
           category_ids: detail.category_ids,
           tag_ids: detail.tag_ids,
@@ -524,53 +546,153 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
     });
   };
 
+  const handleFilesArray = useCallback(
+    async (rawFiles: File[], sourceLabel?: string) => {
+      if (!canEdit || rawFiles.length === 0) return;
+
+      for (const f of rawFiles) {
+        const check = validateImageFile(f);
+        if (!check.ok) {
+          setFeedback({ type: 'error', message: check.error });
+          return;
+        }
+      }
+
+      setFeedback(null);
+      const files = await Promise.all(rawFiles.map((f) => compressImageToWebp(f)));
+
+      if (placeId) {
+        setUploadingImages(true);
+        try {
+          const hasThumb = images.some((img) => img.is_thumbnail);
+          const startOrder =
+            images.reduce((max, img) => Math.max(max, img.display_order), -1) + 1;
+          const { uploaded } = await uploadPlaceImages(placeId, files, startOrder, hasThumb);
+          setImages((prev) => [...prev, ...uploaded]);
+          setFeedback({
+            type: 'success',
+            message: `${sourceLabel ? `${sourceLabel}: ` : ''}Đã nén WebP & tải lên ${uploaded.length} ảnh vào kho ảnh.`,
+          });
+        } catch (err) {
+          setFeedback({
+            type: 'error',
+            message: err instanceof Error ? err.message : 'Không thể tải ảnh lên.',
+          });
+        } finally {
+          setUploadingImages(false);
+        }
+      } else {
+        const queued: PendingImage[] = files.map((file) => {
+          const previewUrl = URL.createObjectURL(file);
+          pendingUrlsRef.current.push(previewUrl);
+          return {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            file,
+            previewUrl,
+          };
+        });
+        setPendingImages((prev) => [...prev, ...queued]);
+        if (sourceLabel) {
+          setFeedback({
+            type: 'success',
+            message: `${sourceLabel}: Đã nén nhẹ & thêm ${queued.length} ảnh vào hàng chờ (sẽ tự lưu khi bấm Xuất bản).`,
+          });
+        }
+      }
+    },
+    [canEdit, placeId, images]
+  );
+
   const handleFilesChosen = async (fileList: FileList | null) => {
-    if (!canEdit || !fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    if (!fileList || fileList.length === 0) return;
+    await handleFilesArray(Array.from(fileList));
+  };
 
-    for (const f of files) {
-      const check = validateImageFile(f);
-      if (!check.ok) {
-        setFeedback({ type: 'error', message: check.error });
-        return;
-      }
+  // Global Ctrl+V clipboard image paste (works from Copy Image / Win+Shift+S / Cmd+Shift+4)
+  useEffect(() => {
+    if (!canEdit) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const pastedImages = extractImagesFromClipboard(e.clipboardData);
+      if (pastedImages.length === 0) return;
+      e.preventDefault();
+      void handleFilesArray(pastedImages, 'Dán ảnh từ Clipboard (Ctrl+V)');
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [canEdit, handleFilesArray]);
+
+  const handleImportImageFromUrl = async () => {
+    if (!canEdit || importingImageUrl || !pasteImageUrl.trim()) return;
+    const accessToken = session?.access_token;
+    if (!accessToken) {
+      setFeedback({ type: 'error', message: 'Phiên đăng nhập Admin đã hết hạn. Vui lòng tải lại trang.' });
+      return;
     }
-
+    setImportingImageUrl(true);
     setFeedback(null);
-
-    if (placeId) {
-      setUploadingImages(true);
-      try {
-        const hasThumb = images.some((img) => img.is_thumbnail);
-        const startOrder =
-          images.reduce((max, img) => Math.max(max, img.display_order), -1) + 1;
-        const { uploaded } = await uploadPlaceImages(placeId, files, startOrder, hasThumb);
-        setImages((prev) => [...prev, ...uploaded]);
-        setFeedback({
-          type: 'success',
-          message: `Đã tải lên ${uploaded.length} ảnh vào Storage bucket place-images.`,
-        });
-      } catch (err) {
-        setFeedback({
-          type: 'error',
-          message: err instanceof Error ? err.message : 'Không thể tải ảnh lên.',
-        });
-      } finally {
-        setUploadingImages(false);
-      }
-    } else {
-      const queued: PendingImage[] = files.map((file) => {
-        const previewUrl = URL.createObjectURL(file);
-        pendingUrlsRef.current.push(previewUrl);
-        return {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          file,
-          previewUrl,
-        };
+    try {
+      const file = await fetchRemoteImageAsFile(pasteImageUrl.trim(), accessToken);
+      await handleFilesArray([file], 'Tải ảnh từ URL');
+      setPasteImageUrl('');
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Không thể tải ảnh từ URL này.',
       });
-      setPendingImages((prev) => [...prev, ...queued]);
+    } finally {
+      setImportingImageUrl(false);
     }
   };
+
+  const handleAutoSuggestTaxonomy = () => {
+    const combinedText = [form.name, form.short_description, form.address, form.description].join(' ');
+    if (!combinedText.trim()) {
+      setFeedback({ type: 'error', message: 'Hãy nhập Tên địa điểm hoặc Mô tả ngắn trước khi gợi ý tự động.' });
+      return;
+    }
+    const intent = extractIntentFromTitle(combinedText, areas, categories, tags);
+    const matchedCatIds = new Set<string>(form.category_ids);
+    const matchedTagIds = new Set<string>(form.tag_ids);
+    let suggestedAreaId = form.area_id;
+
+    if (!suggestedAreaId && intent.detectedAreaSlugs.length > 0) {
+      const areaMatch = areas.find((a) => intent.detectedAreaSlugs.includes(a.slug));
+      if (areaMatch) suggestedAreaId = areaMatch.id;
+    }
+
+    const wantedCatSlugs = new Set([...intent.detectedParentSlugs, ...intent.detectedSubSlugs]);
+    for (const cat of categories) {
+      if (wantedCatSlugs.has(cat.slug)) {
+        matchedCatIds.add(cat.id);
+        if (cat.parent_id) matchedCatIds.add(cat.parent_id);
+      }
+    }
+    for (const tag of tags) {
+      if (intent.detectedTagSlugs.includes(tag.slug)) {
+        matchedTagIds.add(tag.id);
+      }
+    }
+
+    setForm((prev) => ({
+      ...prev,
+      area_id: suggestedAreaId,
+      category_ids: Array.from(matchedCatIds),
+      tag_ids: Array.from(matchedTagIds),
+    }));
+
+    const summaryParts: string[] = [];
+    if (intent.detectedAreaNames.length > 0) summaryParts.push(`Khu vực: ${intent.detectedAreaNames.join(', ')}`);
+    if (intent.detectedCategoryNames.length > 0) summaryParts.push(`Danh mục: ${intent.detectedCategoryNames.join(', ')}`);
+    if (intent.detectedTagSlugs.length > 0) summaryParts.push(`+${intent.detectedTagSlugs.length} tag`);
+
+    setAutoSuggestHint(
+      summaryParts.length > 0
+        ? `Đã tự động gợi ý: ${summaryParts.join(' · ')}`
+        : 'Chưa nhận diện thêm từ khóa mới từ tên/mô tả.'
+    );
+  };
+
+  const categoryTree = useMemo(() => buildCategoryTree(categories), [categories]);
 
   const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     void handleFilesChosen(e.target.files);
@@ -755,6 +877,13 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
         max_price: maxPrice,
         price_unit: form.price_unit,
         price_note: form.price_note,
+        price_range: inferPriceRangeFromVnd(minPrice, maxPrice),
+        capacity_note: form.capacity_note,
+        is_featured: form.is_featured,
+        extra_search_terms: [
+          ...categories.filter((c) => form.category_ids.includes(c.id)).map((c) => c.name),
+          ...tags.filter((t) => form.tag_ids.includes(t.id)).map((t) => t.name),
+        ],
         status: targetStatus,
         category_ids: form.category_ids,
         tag_ids: form.tag_ids,
@@ -1117,7 +1246,7 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Thư viện hình ảnh</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Kéo thả nhiều ảnh JPG, PNG, WebP, AVIF (tối đa 10 MB/ảnh). Ảnh đầu tiên tự làm ảnh bìa.
+                  <strong>Ctrl + V</strong> dán thẳng ảnh đã Copy / chụp màn hình (tự nén WebP, không cần tải về máy), kéo thả file hoặc dán link URL bên dưới.
                 </p>
               </div>
               <span className="font-mono tabular-nums text-xs text-slate-500">
@@ -1126,45 +1255,84 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
             </div>
 
             {canEdit && (
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={handleDrop}
-                className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
-                  dragActive
-                    ? 'border-orange-500 bg-orange-50/50'
-                    : 'border-slate-300 bg-slate-50/50 hover:border-slate-400'
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/avif"
-                  multiple
-                  onChange={handleInputChange}
-                  className="hidden"
-                />
-                <div className="flex flex-col items-center gap-2">
-                  {uploadingImages ? (
-                    <Loader2 className="w-6 h-6 text-orange-600 animate-spin" />
-                  ) : (
-                    <Upload className="w-6 h-6 text-slate-400" />
-                  )}
-                  <p className="text-sm font-medium text-slate-700">
-                    {uploadingImages
-                      ? 'Đang tải hình ảnh lên Supabase Storage...'
-                      : 'Kéo thả nhiều ảnh vào đây hoặc chọn từ máy'}
-                  </p>
+              <div className="space-y-3">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={handleDrop}
+                  className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
+                    dragActive
+                      ? 'border-orange-500 bg-orange-50/50'
+                      : 'border-slate-300 bg-slate-50/50 hover:border-slate-400'
+                  }`}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/avif"
+                    multiple
+                    onChange={handleInputChange}
+                    className="hidden"
+                  />
+                  <div className="flex flex-col items-center gap-2">
+                    {uploadingImages ? (
+                      <Loader2 className="w-6 h-6 text-orange-600 animate-spin" />
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Clipboard className="w-5 h-5 text-orange-500" />
+                        <Upload className="w-5 h-5" />
+                      </div>
+                    )}
+                    <p className="text-sm font-medium text-slate-700">
+                      {uploadingImages
+                        ? 'Đang nén WebP & tải hình ảnh lên Supabase Storage...'
+                        : 'Bấm Ctrl+V để dán ảnh trực tiếp, hoặc kéo thả / chọn từ máy'}
+                    </p>
                   <button
                     type="button"
                     disabled={uploadingImages}
                     onClick={() => fileInputRef.current?.click()}
                     className="mt-1 h-9 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 disabled:opacity-50"
                   >
-                    Chọn hình ảnh
+                    Chọn hình ảnh từ máy
+                  </button>
+                  </div>
+                </div>
+
+                {/* Paste Image URL -> Mirror to Supabase Storage */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                  <div className="relative flex-1">
+                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="url"
+                      disabled={importingImageUrl || uploadingImages}
+                      value={pasteImageUrl}
+                      onChange={(e) => setPasteImageUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleImportImageFromUrl();
+                        }
+                      }}
+                      placeholder="Hoặc dán link URL ảnh (Google Maps, web quán...) để tự lưu về kho ảnh"
+                      className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={importingImageUrl || uploadingImages || !pasteImageUrl.trim()}
+                    onClick={() => void handleImportImageFromUrl()}
+                    className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors"
+                  >
+                    {importingImageUrl ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-3.5 h-3.5" />
+                    )}
+                    <span>Tải & Lưu về kho ảnh</span>
                   </button>
                 </div>
               </div>
@@ -1582,7 +1750,25 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
           {/* Area & Categories */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">Phân loại hiển thị</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">Phân loại hiển thị</h2>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={handleAutoSuggestTaxonomy}
+                  className="h-8 px-2.5 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Gợi ý tự động</span>
+                </button>
+              )}
+            </div>
+
+            {autoSuggestHint && (
+              <p className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                {autoSuggestHint}
+              </p>
+            )}
 
             <div>
               <label htmlFor="place-area" className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1606,33 +1792,104 @@ export function AdminPlaceEditorPage({ placeId }: AdminPlaceEditorPageProps) {
 
             <div>
               <span className="block text-xs font-semibold text-slate-700 mb-2">
-                Danh mục hoạt động (chọn nhiều)
+                Danh mục 2 tầng (Chọn nhóm chính & món/hoạt động cụ thể)
               </span>
+              {(isCategoryMigration003Missing() || (categories.length > 0 && categoryTree.every((node) => node.children.length === 0))) && (
+                <div className="mb-2.5">
+                  <AdminTaxonomyMigrationBanner
+                    schemaMissing={isCategoryMigration003Missing()}
+                    onReload={() => {
+                      void fetchCategories().then((rows) => setCategories(rows));
+                    }}
+                  />
+                </div>
+              )}
               {categories.length === 0 ? (
                 <p className="text-xs text-slate-400">Chưa có danh mục nào.</p>
               ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {categories.map((cat) => {
-                    const selected = form.category_ids.includes(cat.id);
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {categoryTree.map(({ parent, children }) => {
+                    const parentSelected = form.category_ids.includes(parent.id);
                     return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        disabled={!canEdit}
-                        onClick={() => toggleSelection('category_ids', cat.id)}
-                        className={`h-9 px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                          selected
-                            ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {cat.name}
-                      </button>
+                      <div key={parent.id} className="rounded-xl border border-slate-200/90 p-2.5 bg-slate-50/50 space-y-2">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onClick={() => toggleSelection('category_ids', parent.id)}
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            parentSelected
+                              ? 'border-orange-600 bg-orange-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                          }`}
+                        >
+                          {parent.name}
+                        </button>
+                        {children.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pl-1">
+                            {children.map((sub) => {
+                              const subSelected = form.category_ids.includes(sub.id);
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => {
+                                    if (!canEdit) return;
+                                    setForm((prev) => {
+                                      const exists = prev.category_ids.includes(sub.id);
+                                      const next = exists
+                                        ? prev.category_ids.filter((id) => id !== sub.id)
+                                        : Array.from(new Set([...prev.category_ids, parent.id, sub.id]));
+                                      return { ...prev, category_ids: next };
+                                    });
+                                  }}
+                                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
+                                    subSelected
+                                      ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
+                                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {sub.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
               )}
             </div>
+
+            <div>
+              <label htmlFor="place-capacity" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Ghi chú sức chứa (tùy chọn)
+              </label>
+              <input
+                id="place-capacity"
+                type="text"
+                disabled={!canEdit}
+                value={form.capacity_note}
+                onChange={(e) => setForm((prev) => ({ ...prev, capacity_note: e.target.value }))}
+                placeholder="VD: Bàn dài 15–25 người, nên đặt trước"
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
+              />
+            </div>
+
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 cursor-pointer">
+              <div>
+                <span className="block text-xs font-semibold text-slate-800">Đánh dấu Nổi bật (Featured)</span>
+                <span className="block text-[11px] text-slate-500">Ưu tiên hiển thị đầu danh sách khi cùng nhóm</span>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canEdit}
+                checked={form.is_featured}
+                onChange={(e) => setForm((prev) => ({ ...prev, is_featured: e.target.checked }))}
+                className="w-4 h-4 accent-orange-600 rounded"
+              />
+            </label>
 
             {missingFilterHint && (
               <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">

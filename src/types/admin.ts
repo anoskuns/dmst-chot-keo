@@ -35,6 +35,8 @@ export interface CategoryRow {
   description: string;
   display_order: number;
   is_active: boolean;
+  parent_id?: string | null;
+  synonyms?: string[];
   created_at: string;
 }
 
@@ -42,6 +44,7 @@ export interface TagRow {
   id: string;
   name: string;
   slug: string;
+  tag_group?: 'group_size' | 'budget' | 'utility';
   created_at: string;
 }
 
@@ -60,6 +63,10 @@ export interface PlaceRow {
   max_price: number;
   price_unit: string;
   price_note: string;
+  price_range?: string;
+  capacity_note?: string;
+  is_featured?: boolean;
+  search_keywords?: string;
   thumbnail_url: string;
   status: PublishStatus;
   created_by: string | null;

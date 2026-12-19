@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  GroupPreferenceVote,
   PlaceVoteValue,
   RealtimeRoomMember,
   RealtimeRoomMessage,
@@ -190,6 +191,7 @@ export async function upsertRealtimeRoomMember(params: {
   availableSlots?: string[];
   hasSubmittedTime?: boolean;
   privateBudgetVnd?: number | null;
+  preferenceVote?: GroupPreferenceVote | null;
 }): Promise<void> {
   if (!db) return;
   const code = sanitizeDocId(params.roomCode.toUpperCase());
@@ -210,6 +212,26 @@ export async function upsertRealtimeRoomMember(params: {
         ? safeSlots.length > 0
         : undefined;
   const safeBudget = hasBudgetPatch ? sanitizeBudget(params.privateBudgetVnd) : undefined;
+  const hasPrefVotePatch = params.preferenceVote !== undefined;
+  const safePrefVote: GroupPreferenceVote | null | undefined = hasPrefVotePatch
+    ? params.preferenceVote
+      ? {
+          areas: Array.from(
+            new Set((params.preferenceVote.areas ?? []).map((a) => clampString(a, 80, '')))
+          )
+            .filter(Boolean)
+            .slice(0, 5),
+          categories: Array.from(
+            new Set((params.preferenceVote.categories ?? []).map((c) => clampString(c, 80, '')))
+          )
+            .filter(Boolean)
+            .slice(0, 10),
+          updatedAt: Number.isFinite(params.preferenceVote.updatedAt)
+            ? params.preferenceVote.updatedAt
+            : Date.now(),
+        }
+      : null
+    : undefined;
 
   const queueKey = `${code}:${uid}`;
 
@@ -228,34 +250,62 @@ export async function upsertRealtimeRoomMember(params: {
     if (safeBudget !== undefined) {
       patch.privateBudgetVnd = safeBudget;
     }
+    if (safePrefVote !== undefined) {
+      patch.preferenceVote = safePrefVote;
+    }
 
     try {
       // Try updateDoc directly first (1 RTT, preserves immutable `joinedAt` without read-before-write races).
       await updateDoc(ref, patch);
     } catch (updateErr) {
-      if (isFirestoreNotFoundError(updateErr)) {
-        try {
-          await setDoc(ref, {
-            uid,
-            roomCode: code,
-            displayName: safeName,
-            photoURL: safePhoto,
-            isOnline: Boolean(params.isOnline),
-            swipedCount: safeSwiped,
-            availableSlots: safeSlots ?? [],
-            hasSubmittedTime: Boolean(safeHasTime ?? false),
-            privateBudgetVnd: safeBudget ?? null,
-            joinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          return;
-        } catch (createErr) {
-          // If another tab/device created the member doc in the exact same instant, retry updateDoc once.
+      const errCode =
+        updateErr && typeof updateErr === 'object' && 'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code ?? '')
+          : '';
+      const mayBeMissingDoc =
+        isFirestoreNotFoundError(updateErr) || errCode === 'permission-denied';
+
+      if (mayBeMissingDoc) {
+        // In Firestore Rules v2, updateDoc on a non-existent document often fails with
+        // `permission-denied` (when rules inspect resource.data) instead of `not-found`.
+        let docExists = false;
+        if (!isFirestoreNotFoundError(updateErr)) {
           try {
-            await updateDoc(ref, patch);
-            return;
+            const existingSnap = await getDoc(ref);
+            docExists = existingSnap.exists();
           } catch {
-            handleFirestoreError(createErr, OperationType.WRITE, path);
+            docExists = true;
+          }
+        }
+
+        if (!docExists) {
+          try {
+            const createPayload: Record<string, unknown> = {
+              uid,
+              roomCode: code,
+              displayName: safeName,
+              photoURL: safePhoto,
+              isOnline: Boolean(params.isOnline),
+              swipedCount: safeSwiped,
+              availableSlots: safeSlots ?? [],
+              hasSubmittedTime: Boolean(safeHasTime ?? false),
+              privateBudgetVnd: safeBudget ?? null,
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (safePrefVote !== undefined) {
+              createPayload.preferenceVote = safePrefVote;
+            }
+            await setDoc(ref, createPayload);
+            return;
+          } catch (createErr) {
+            // If another tab/device created the member doc in the exact same instant, retry updateDoc once.
+            try {
+              await updateDoc(ref, patch);
+              return;
+            } catch {
+              handleFirestoreError(createErr, OperationType.WRITE, path);
+            }
           }
         }
       }
@@ -277,6 +327,7 @@ export async function syncRealtimeMemberInputs(params: {
   availableSlots?: string[];
   hasSubmittedTime?: boolean;
   privateBudgetVnd?: number | null;
+  preferenceVote?: GroupPreferenceVote | null;
 }): Promise<void> {
   await upsertRealtimeRoomMember({
     ...params,
@@ -471,6 +522,21 @@ export function subscribeRealtimeRoomMembers(
               ? sanitizeBudget(d.privateBudgetVnd)
               : undefined;
 
+        const preferenceVote: GroupPreferenceVote | null | undefined =
+          d.preferenceVote === null
+            ? null
+            : d.preferenceVote && typeof d.preferenceVote === 'object'
+              ? {
+                  areas: Array.isArray((d.preferenceVote as GroupPreferenceVote).areas)
+                    ? (d.preferenceVote as GroupPreferenceVote).areas.map(String).slice(0, 5)
+                    : [],
+                  categories: Array.isArray((d.preferenceVote as GroupPreferenceVote).categories)
+                    ? (d.preferenceVote as GroupPreferenceVote).categories.map(String).slice(0, 10)
+                    : [],
+                  updatedAt: Number((d.preferenceVote as GroupPreferenceVote).updatedAt) || Date.now(),
+                }
+              : undefined;
+
         return {
           uid: String(d.uid || docSnap.id),
           roomCode: String(d.roomCode || code),
@@ -481,6 +547,7 @@ export function subscribeRealtimeRoomMembers(
           ...(availableSlots !== undefined ? { availableSlots } : {}),
           ...(hasSubmittedTime !== undefined ? { hasSubmittedTime } : {}),
           ...(privateBudgetVnd !== undefined ? { privateBudgetVnd } : {}),
+          ...(preferenceVote !== undefined ? { preferenceVote } : {}),
           joinedAtMs: timestampToMs(d.joinedAt),
           updatedAtMs: timestampToMs(d.updatedAt),
         };
@@ -720,6 +787,24 @@ export async function upsertUserRoomHistory(params: {
     lastRoomHistorySignatures.set(historyKey, signature);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Deletes a stale entry from /users/{uid}/roomHistory/{roomCode}
+ * (e.g. when the parent /rooms/{roomCode} document was deleted on Firebase).
+ */
+export async function deleteUserRoomHistoryEntry(
+  uid: string,
+  roomCode: string
+): Promise<void> {
+  if (!db) return;
+  const safeUid = sanitizeDocId(uid);
+  const safeCode = sanitizeDocId(roomCode.toUpperCase());
+  try {
+    await deleteDoc(doc(db, 'users', safeUid, 'roomHistory', safeCode));
+  } catch {
+    // Non-critical cleanup failure
   }
 }
 
