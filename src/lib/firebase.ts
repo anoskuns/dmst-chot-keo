@@ -1,13 +1,6 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { AppCheck, initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
-import {
-  Auth,
-  browserLocalPersistence,
-  browserSessionPersistence,
-  getAuth,
-  GoogleAuthProvider,
-  setPersistence,
-} from 'firebase/auth';
+import { Auth, getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   doc,
   Firestore,
@@ -67,19 +60,9 @@ if (isFirebaseConfigured) {
     const databaseId = readEnv('VITE_FIREBASE_DATABASE_ID');
     const recaptchaSiteKey = readEnv('VITE_FIREBASE_RECAPTCHA_SITE_KEY');
 
-    const configuredAuthDomain = readEnv('VITE_FIREBASE_AUTH_DOMAIN');
-    // On deployed HTTPS origins (e.g. *.vercel.app), use same-origin authDomain proxied
-    // via vercel.json (`/__/auth/*` -> chot-keo-project.firebaseapp.com) so Chrome/Safari
-    // treat Firebase Auth cookies as first-party and never drop Google signInWithRedirect.
-    const isDeployedHttpsHost =
-      typeof window !== 'undefined' &&
-      window.location.protocol === 'https:' &&
-      window.location.hostname !== 'localhost' &&
-      window.location.hostname !== '127.0.0.1';
-
     const config = {
       apiKey: readEnv('VITE_FIREBASE_API_KEY'),
-      authDomain: isDeployedHttpsHost ? window.location.host : configuredAuthDomain,
+      authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN'),
       projectId: readEnv('VITE_FIREBASE_PROJECT_ID'),
       storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET'),
       messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
@@ -89,10 +72,6 @@ if (isFirebaseConfigured) {
 
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(config);
     firebaseAuth = getAuth(firebaseApp);
-    // Explicitly prefer local persistence (with session fallback) so signed-in sessions survive reloads on Vercel
-    void setPersistence(firebaseAuth, browserLocalPersistence).catch(() =>
-      firebaseAuth ? setPersistence(firebaseAuth, browserSessionPersistence).catch(() => {}) : undefined
-    );
 
     // Enable multi-tab IndexedDB persistent cache + long-polling fallback so F5 reloads &
     // repeat room visits serve unchanged docs locally (saving ~50% Firestore Spark read quota).

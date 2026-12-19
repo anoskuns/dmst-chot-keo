@@ -11,13 +11,11 @@ import {
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
-  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -92,7 +90,7 @@ export function formatAuthError(error: unknown): string {
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
-      return 'Trình duyệt đã chặn cửa sổ bật lên. Đang chuyển sang đăng nhập trực tiếp...';
+      return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng bật cho phép cửa sổ bật lên (Popup) rồi bấm lại, hoặc đăng nhập bằng Email & Mật khẩu bên trên.';
     case 'auth/unauthorized-domain': {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       return `Tên miền${host ? ` "${host}"` : ' hiện tại'} chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).`;
@@ -127,10 +125,8 @@ interface AuthContextValue {
   isAppCheckEnabled: boolean;
   missingFirebaseEnvVars: string[];
   firebaseInitError: string | null;
-  redirectAuthError: string | null;
-  clearRedirectAuthError: () => void;
   isPasswordAccount: boolean;
-  signInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
+  signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (displayName: string, email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
@@ -181,7 +177,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
   const [profileCollectionsEnabled, setProfileCollectionsEnabled] = useState(false);
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
-  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
   const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
   const ensuredProfileUidRef = useRef<string | null>(null);
   const reconciledHistoryCodesRef = useRef<Set<string>>(new Set());
@@ -212,58 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    let cancelled = false;
-
-const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
-
-    // Complete mobile / in-app browser Google redirect sign-in if returning from Google OAuth
-    const hadPendingRedirect = (() => {
-      try {
-        return window.sessionStorage.getItem(PENDING_GOOGLE_REDIRECT_KEY) === '1';
-      } catch {
-        return false;
-      }
-    })();
-
-    void getRedirectResult(auth)
-      .then((result) => {
-        try {
-          window.sessionStorage.removeItem(PENDING_GOOGLE_REDIRECT_KEY);
-        } catch {
-          // ignore
-        }
-        if (cancelled) return;
-        if (result?.user) {
-          setRedirectAuthError(null);
-          setUser(result.user);
-          setProfile((prev) =>
-            prev?.uid === result.user.uid ? prev : buildOptimisticProfile(result.user)
-          );
-          void ensureProfileDeduped(result.user).catch(() => {
-            // Handled via onAuthStateChanged subscription
-          });
-        } else if (hadPendingRedirect && !auth?.currentUser) {
-          // Modern Chrome/Safari blocks 3rd-party cookies between *.firebaseapp.com and *.vercel.app during redirect
-          setRedirectAuthError(
-            'Trình duyệt vừa chặn phiên đăng nhập chuyển hướng Google (do chính sách chặn cookie bên thứ 3 trên tên miền Vercel). Hãy bấm nút "Đăng nhập với Google" (cửa sổ bật lên) trên Chrome/Safari, hoặc đăng nhập bằng Email & Mật khẩu.'
-          );
-        }
-      })
-      .catch((err) => {
-        try {
-          window.sessionStorage.removeItem(PENDING_GOOGLE_REDIRECT_KEY);
-        } catch {
-          // ignore
-        }
-        if (!cancelled) {
-          const msg = formatAuthError(err);
-          console.error('Google redirect sign-in failed:', err);
-          setRedirectAuthError(msg);
-        }
-      });
-
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      if (cancelled) return;
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
@@ -282,11 +226,8 @@ const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
       }
     });
 
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [ensureProfileDeduped]);
+    return () => unsub();
+  }, []);
 
   // Core lightweight login listeners: only profile + recent room history (always needed on Home/Room).
   // Heavy personal collections (trips & favorites) stay lazy until Profile/Solo is opened,
@@ -416,63 +357,35 @@ const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
     };
   }, [authReady, user, profileCollectionsEnabled, trips]);
 
-  const signInWithGoogle = useCallback(
-    async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
-      if (!auth || !googleProvider) {
-        throw new Error(
-          'Firebase chưa được cấu hình. Vui lòng thiết lập các biến VITE_FIREBASE_* trong Secrets.'
-        );
-      }
+  const signInWithGoogle = useCallback(async (): Promise<void> => {
+    if (!auth || !googleProvider) {
+      throw new Error(
+        'Firebase chưa được cấu hình. Vui lòng thiết lập các biến VITE_FIREBASE_* trong Secrets.'
+      );
+    }
 
-      if (options?.preferRedirect || isRestrictedInAppBrowser()) {
-        try {
-          window.sessionStorage.setItem('chotkeo_pending_google_redirect_v1', '1');
-        } catch {
-          // ignore
-        }
-        await signInWithRedirect(auth, googleProvider);
-        return 'redirect';
-      }
+    if (isRestrictedInAppBrowser()) {
+      throw new Error(
+        'Trình duyệt trong Zalo/Facebook hạn chế đăng nhập Google. Vui lòng bấm dấu 3 chấm góc trên chọn "Mở bằng Chrome / Safari", hoặc đăng nhập bằng Email & Mật khẩu bên trên.'
+      );
+    }
 
-      try {
-        const cred = await signInWithPopup(auth, googleProvider);
-        // Apply immediate local auth state so modal closes instantly without waiting for Firestore
-        setUser(cred.user);
-        setProfile((prev) =>
-          prev?.uid === cred.user.uid ? prev : buildOptimisticProfile(cred.user)
-        );
-        void ensureProfileDeduped(cred.user).catch(() => {
-          // Background profile sync retries automatically in AuthProvider effect
-        });
-        return 'popup';
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: string }).code)
-            : '';
-
-        if (
-          code === 'auth/popup-blocked' ||
-          code === 'auth/operation-not-supported-in-this-environment'
-        ) {
-          try {
-            window.sessionStorage.setItem('chotkeo_pending_google_redirect_v1', '1');
-          } catch {
-            // ignore
-          }
-          await signInWithRedirect(auth, googleProvider);
-          return 'redirect';
-        }
-        throw err;
-      }
-    },
-    [ensureProfileDeduped]
-  );
+    const cred = await signInWithPopup(auth, googleProvider);
+    setAuthReady(true);
+    setUser(cred.user);
+    setProfile((prev) =>
+      prev?.uid === cred.user.uid ? prev : buildOptimisticProfile(cred.user)
+    );
+    void ensureProfileDeduped(cred.user).catch(() => {
+      // Background profile sync retries automatically in AuthProvider effect
+    });
+  }, [ensureProfileDeduped]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       if (!auth) throw new Error('Firebase chưa được cấu hình.');
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      setAuthReady(true);
       setUser(cred.user);
       setProfile((prev) =>
         prev?.uid === cred.user.uid ? prev : buildOptimisticProfile(cred.user)
@@ -492,6 +405,7 @@ const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
       if (cleanName) {
         await updateProfile(cred.user, { displayName: cleanName });
       }
+      setAuthReady(true);
       setUser(cred.user);
       setProfile(buildOptimisticProfile(cred.user, cleanName));
       void ensureProfileDeduped(cred.user, cleanName).catch(() => {
@@ -667,8 +581,6 @@ const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
       isAppCheckEnabled,
       missingFirebaseEnvVars,
       firebaseInitError: firebaseInitializationError,
-      redirectAuthError,
-      clearRedirectAuthError: () => setRedirectAuthError(null),
       isPasswordAccount,
       signInWithGoogle,
       signInWithEmail,
