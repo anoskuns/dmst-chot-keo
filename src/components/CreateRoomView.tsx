@@ -25,7 +25,6 @@ import {
 } from '../services/publicCatalogService';
 import {
   ActivityType,
-  DEFAULT_ACTIVITIES,
   RoomData,
   RoomFeatures,
   RoomPriceTier,
@@ -83,8 +82,6 @@ interface CreateRoomViewProps {
 }
 
 type FeatureCardKey = keyof RoomFeatures | 'tripPlanner';
-
-const ACTIVITIES: ActivityType[] = DEFAULT_ACTIVITIES;
 
 const CORE_FEATURE_CARDS: Array<{
   key: keyof RoomFeatures;

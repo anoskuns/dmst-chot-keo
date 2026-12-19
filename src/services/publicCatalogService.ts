@@ -494,28 +494,6 @@ export async function fetchPublicCatalog(forceRefresh = false): Promise<PublicCa
   return inFlightCatalogPromise;
 }
 
-function matchesRoomPriceTier(
-  place: PlaceOption,
-  priceTier: RoomPriceTier,
-  customMaxPriceVnd?: number | null
-): boolean {
-  if (priceTier === 'all') return true;
-  if (priceTier === 'custom') {
-    if (!customMaxPriceVnd || customMaxPriceVnd <= 0) return true;
-    return place.priceMin <= customMaxPriceVnd;
-  }
-  if (priceTier === 'under_50k') return place.priceMin <= 50_000;
-  if (priceTier === '50k_150k') return place.priceMin <= 150_000 && place.priceMax >= 40_000;
-  if (priceTier === '150k_300k') return place.priceMin <= 300_000 && place.priceMax >= 120_000;
-  if (priceTier === '300k_500k') return place.priceMin <= 500_000 && place.priceMax >= 250_000;
-  if (priceTier === 'over_500k') return place.priceMax >= 500_000;
-  // Legacy tier support
-  if (priceTier === 'budget') return place.priceMin <= 100_000;
-  if (priceTier === 'mid') return place.priceMin <= 250_000 && place.priceMax >= 80_000;
-  if (priceTier === 'premium') return place.priceMax >= 200_000;
-  return true;
-}
-
 function matchesSelectedCategories(place: PlaceOption, selectedCategories: ActivityType[]): boolean {
   if (selectedCategories.length === 0) return true;
   const selectedNorm = selectedCategories.map(normalizeVietnameseText);

@@ -40,6 +40,8 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
     isFirebaseReady,
     missingFirebaseEnvVars,
     firebaseInitError,
+    redirectAuthError,
+    clearRedirectAuthError,
   } = useAuth();
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -48,6 +50,7 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
 
   const handleGoogleSignIn = async (preferRedirect = false) => {
     setGoogleError('');
+    clearRedirectAuthError();
     setIsGoogleLoading(true);
     try {
       const mode = await signInWithGoogle({ preferRedirect });
@@ -224,12 +227,12 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
                   </button>
                 </div>
 
-                {googleError && (
+                {(googleError || redirectAuthError) && (
                   <div
                     role="alert"
                     className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-800 leading-relaxed"
                   >
-                    {googleError}
+                    {googleError || redirectAuthError}
                   </div>
                 )}
               </div>

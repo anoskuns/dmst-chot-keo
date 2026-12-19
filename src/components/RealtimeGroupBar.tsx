@@ -376,23 +376,7 @@ export function RealtimeGroupBar({
           const progressPct =
             totalPlaces > 0 ? Math.round((clampedSwiped / totalPlaces) * 100) : 0;
 
-          const handleConfirmKick = async () => {
-    if (!confirmKickTarget || !onKickMember) return;
-    const { key, name } = confirmKickTarget;
-    setKickingKey(key);
-    try {
-      await onKickMember(key, name);
-      setFeedback(`Đã xóa ${name} khỏi phòng.`);
-      window.setTimeout(() => setFeedback(''), 3000);
-      setConfirmKickTarget(null);
-    } catch {
-      setFeedback(`Không thể xóa ${name} lúc này. Vui lòng thử lại.`);
-    } finally {
-      setKickingKey(null);
-    }
-  };
-
-  return (
+          return (
             <div
               key={member.key}
               className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 shrink-0 min-w-[168px]"

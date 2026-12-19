@@ -93,8 +93,10 @@ export function formatAuthError(error: unknown): string {
       return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
       return 'Trình duyệt đã chặn cửa sổ bật lên. Đang chuyển sang đăng nhập trực tiếp...';
-    case 'auth/unauthorized-domain':
-      return 'Tên miền hiện tại chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return `Tên miền${host ? ` "${host}"` : ' hiện tại'} chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).`;
+    }
     case 'auth/operation-not-allowed':
       return 'Phương thức đăng nhập Email/Password hoặc Google chưa được bật trên hệ thống.';
     case 'auth/requires-recent-login':
@@ -125,6 +127,8 @@ interface AuthContextValue {
   isAppCheckEnabled: boolean;
   missingFirebaseEnvVars: string[];
   firebaseInitError: string | null;
+  redirectAuthError: string | null;
+  clearRedirectAuthError: () => void;
   isPasswordAccount: boolean;
   signInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -177,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
   const [profileCollectionsEnabled, setProfileCollectionsEnabled] = useState(false);
   const [authReady, setAuthReady] = useState(!isFirebaseReady);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
   const ensureProfileInFlightRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
   const ensuredProfileUidRef = useRef<string | null>(null);
   const reconciledHistoryCodesRef = useRef<Set<string>>(new Set());
@@ -213,13 +218,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void getRedirectResult(auth)
       .then((result) => {
         if (!cancelled && result?.user) {
+          setRedirectAuthError(null);
+          setUser(result.user);
+          setProfile((prev) =>
+            prev?.uid === result.user.uid ? prev : buildOptimisticProfile(result.user)
+          );
           void ensureProfileDeduped(result.user).catch(() => {
             // Handled via onAuthStateChanged subscription
           });
         }
       })
-      .catch(() => {
-        // Ignore redirect resolution errors when no redirect flow occurred
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = formatAuthError(err);
+          console.error('Google redirect sign-in failed:', err);
+          setRedirectAuthError(msg);
+        }
       });
 
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -617,6 +631,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAppCheckEnabled,
       missingFirebaseEnvVars,
       firebaseInitError: firebaseInitializationError,
+      redirectAuthError,
+      clearRedirectAuthError: () => setRedirectAuthError(null),
       isPasswordAccount,
       signInWithGoogle,
       signInWithEmail,

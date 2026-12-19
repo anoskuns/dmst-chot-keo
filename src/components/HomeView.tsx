@@ -2,12 +2,9 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
-  CalendarDays,
   Compass,
   Hash,
-  Heart,
   Plus,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import {
