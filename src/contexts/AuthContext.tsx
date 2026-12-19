@@ -214,10 +214,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
 
+const PENDING_GOOGLE_REDIRECT_KEY = 'chotkeo_pending_google_redirect_v1';
+
     // Complete mobile / in-app browser Google redirect sign-in if returning from Google OAuth
+    const hadPendingRedirect = (() => {
+      try {
+        return window.sessionStorage.getItem(PENDING_GOOGLE_REDIRECT_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })();
+
     void getRedirectResult(auth)
       .then((result) => {
-        if (!cancelled && result?.user) {
+        try {
+          window.sessionStorage.removeItem(PENDING_GOOGLE_REDIRECT_KEY);
+        } catch {
+          // ignore
+        }
+        if (cancelled) return;
+        if (result?.user) {
           setRedirectAuthError(null);
           setUser(result.user);
           setProfile((prev) =>
@@ -226,9 +242,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           void ensureProfileDeduped(result.user).catch(() => {
             // Handled via onAuthStateChanged subscription
           });
+        } else if (hadPendingRedirect && !auth?.currentUser) {
+          // Modern Chrome/Safari blocks 3rd-party cookies between *.firebaseapp.com and *.vercel.app during redirect
+          setRedirectAuthError(
+            'Trình duyệt vừa chặn phiên đăng nhập chuyển hướng Google (do chính sách chặn cookie bên thứ 3 trên tên miền Vercel). Hãy bấm nút "Đăng nhập với Google" (cửa sổ bật lên) trên Chrome/Safari, hoặc đăng nhập bằng Email & Mật khẩu.'
+          );
         }
       })
       .catch((err) => {
+        try {
+          window.sessionStorage.removeItem(PENDING_GOOGLE_REDIRECT_KEY);
+        } catch {
+          // ignore
+        }
         if (!cancelled) {
           const msg = formatAuthError(err);
           console.error('Google redirect sign-in failed:', err);
@@ -399,6 +425,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       if (options?.preferRedirect || isRestrictedInAppBrowser()) {
+        try {
+          window.sessionStorage.setItem('chotkeo_pending_google_redirect_v1', '1');
+        } catch {
+          // ignore
+        }
         await signInWithRedirect(auth, googleProvider);
         return 'redirect';
       }
@@ -424,6 +455,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           code === 'auth/popup-blocked' ||
           code === 'auth/operation-not-supported-in-this-environment'
         ) {
+          try {
+            window.sessionStorage.setItem('chotkeo_pending_google_redirect_v1', '1');
+          } catch {
+            // ignore
+          }
           await signInWithRedirect(auth, googleProvider);
           return 'redirect';
         }

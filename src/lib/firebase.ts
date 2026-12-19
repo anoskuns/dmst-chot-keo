@@ -1,6 +1,13 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { AppCheck, initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
-import { Auth, getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  Auth,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import {
   doc,
   Firestore,
@@ -72,6 +79,10 @@ if (isFirebaseConfigured) {
 
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(config);
     firebaseAuth = getAuth(firebaseApp);
+    // Explicitly prefer local persistence (with session fallback) so signed-in sessions survive reloads on Vercel
+    void setPersistence(firebaseAuth, browserLocalPersistence).catch(() =>
+      firebaseAuth ? setPersistence(firebaseAuth, browserSessionPersistence).catch(() => {}) : undefined
+    );
 
     // Enable multi-tab IndexedDB persistent cache + long-polling fallback so F5 reloads &
     // repeat room visits serve unchanged docs locally (saving ~50% Firestore Spark read quota).
