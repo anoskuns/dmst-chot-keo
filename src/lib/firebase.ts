@@ -67,9 +67,19 @@ if (isFirebaseConfigured) {
     const databaseId = readEnv('VITE_FIREBASE_DATABASE_ID');
     const recaptchaSiteKey = readEnv('VITE_FIREBASE_RECAPTCHA_SITE_KEY');
 
+    const configuredAuthDomain = readEnv('VITE_FIREBASE_AUTH_DOMAIN');
+    // On deployed HTTPS origins (e.g. *.vercel.app), use same-origin authDomain proxied
+    // via vercel.json (`/__/auth/*` -> chot-keo-project.firebaseapp.com) so Chrome/Safari
+    // treat Firebase Auth cookies as first-party and never drop Google signInWithRedirect.
+    const isDeployedHttpsHost =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1';
+
     const config = {
       apiKey: readEnv('VITE_FIREBASE_API_KEY'),
-      authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN'),
+      authDomain: isDeployedHttpsHost ? window.location.host : configuredAuthDomain,
       projectId: readEnv('VITE_FIREBASE_PROJECT_ID'),
       storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET'),
       messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
