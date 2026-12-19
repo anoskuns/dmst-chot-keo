@@ -170,7 +170,7 @@ interface AuthModalState {
 }
 
 export default function App() {
-  const { user, profile, roomHistory, authReady, syncRoomWithAccount } = useAuth();
+  const { user, profile, roomHistory, authReady, syncRoomWithAccount, redirectAuthError } = useAuth();
   const [rooms, setRooms] = useState<Record<string, RoomData>>(() => getInitialRooms());
   const roomsRef = useRef<Record<string, RoomData>>(rooms);
   roomsRef.current = rooms;
@@ -221,6 +221,13 @@ export default function App() {
   const [guideClickedThisSession, setGuideClickedThisSession] = useState(false);
   const autoShownGuideScopeRef = useRef<string | null>(null);
   const [authModal, setAuthModal] = useState<AuthModalState>({ open: false });
+
+  // Surface Google redirect sign-in failure immediately instead of leaving the user on a silent screen
+  useEffect(() => {
+    if (redirectAuthError && !user) {
+      setAuthModal((prev) => (prev.open ? prev : { open: true }));
+    }
+  }, [redirectAuthError, user]);
 
   // Auto-open Quick Guide once for each newly signed-in account (and once for brand-new guests on Home)
   useEffect(() => {

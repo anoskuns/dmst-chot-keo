@@ -37,23 +37,27 @@ export function GoogleMark({ className = 'w-5 h-5 shrink-0' }: { className?: str
 export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) {
   const {
     signInWithGoogle,
-    isGooglePopupReady,
     isFirebaseReady,
     missingFirebaseEnvVars,
     firebaseInitError,
+    redirectAuthError,
+    clearRedirectAuthError,
   } = useAuth();
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isEmailBusy, setIsEmailBusy] = useState(false);
   const [googleError, setGoogleError] = useState('');
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (preferRedirect = false) => {
     setGoogleError('');
+    clearRedirectAuthError();
     setIsGoogleLoading(true);
     try {
-      await signInWithGoogle();
-      onSuccess?.();
-      onClose();
+      const mode = await signInWithGoogle({ preferRedirect });
+      if (mode === 'popup') {
+        onSuccess?.();
+        onClose();
+      }
     } catch (err) {
       setGoogleError(formatAuthError(err));
       setIsGoogleLoading(false);
@@ -197,11 +201,11 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
                 <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={isGoogleLoading || isEmailBusy || !isGooglePopupReady}
-                    onClick={() => void handleGoogleSignIn()}
+                    disabled={isGoogleLoading || isEmailBusy}
+                    onClick={() => void handleGoogleSignIn(false)}
                     className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-3 active:scale-[0.99] transition-all shadow-xs disabled:opacity-60"
                   >
-                    {isGoogleLoading || !isGooglePopupReady ? (
+                    {isGoogleLoading ? (
                       <Loader2 className="w-5 h-5 animate-spin text-white" />
                     ) : (
                       <span className="w-6 h-6 rounded-lg bg-white inline-flex items-center justify-center shrink-0">
@@ -209,21 +213,26 @@ export function AuthModal({ reasonNotice, onClose, onSuccess }: AuthModalProps) 
                       </span>
                     )}
                     <span>
-                      {isGoogleLoading
-                        ? 'Đang kết nối Google...'
-                        : !isGooglePopupReady
-                          ? 'Đang chuẩn bị đăng nhập Google...'
-                          : 'Đăng nhập với Google'}
+                      {isGoogleLoading ? 'Đang kết nối Google...' : 'Đăng nhập với Google'}
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isGoogleLoading || isEmailBusy}
+                    onClick={() => void handleGoogleSignIn(true)}
+                    className="w-full min-h-[36px] px-3 py-1 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors disabled:opacity-50"
+                  >
+                    Đang mở trong Zalo/Facebook hoặc bị chặn popup? Đăng nhập trực tiếp
                   </button>
                 </div>
 
-                {googleError && (
+                {(googleError || redirectAuthError) && (
                   <div
                     role="alert"
                     className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-800 leading-relaxed"
                   >
-                    {googleError}
+                    {googleError || redirectAuthError}
                   </div>
                 )}
               </div>

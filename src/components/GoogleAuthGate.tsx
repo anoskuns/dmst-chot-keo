@@ -24,7 +24,6 @@ export function GoogleAuthGate({
 }: GoogleAuthGateProps) {
   const {
     signInWithGoogle,
-    isGooglePopupReady,
     isFirebaseReady,
     missingFirebaseEnvVars,
     firebaseInitError,
@@ -34,12 +33,14 @@ export function GoogleAuthGate({
   const [isEmailBusy, setIsEmailBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (preferRedirect = false) => {
     setError('');
     setIsLoading(true);
     try {
-      await signInWithGoogle();
-      onSuccess?.();
+      const mode = await signInWithGoogle({ preferRedirect });
+      if (mode === 'popup') {
+        onSuccess?.();
+      }
     } catch (err) {
       setError(formatAuthError(err));
       setIsLoading(false);
@@ -170,11 +171,11 @@ export function GoogleAuthGate({
                 <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={isLoading || isEmailBusy || !isGooglePopupReady}
-                    onClick={() => void handleSignIn()}
+                    disabled={isLoading || isEmailBusy}
+                    onClick={() => void handleSignIn(false)}
                     className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-3 active:scale-[0.99] transition-all shadow-xs disabled:opacity-60"
                   >
-                    {isLoading || !isGooglePopupReady ? (
+                    {isLoading ? (
                       <Loader2 className="w-5 h-5 animate-spin text-white" />
                     ) : (
                       <span className="w-6 h-6 rounded-lg bg-white inline-flex items-center justify-center shrink-0">
@@ -182,12 +183,17 @@ export function GoogleAuthGate({
                       </span>
                     )}
                     <span>
-                      {isLoading
-                        ? 'Đang kết nối Google...'
-                        : !isGooglePopupReady
-                          ? 'Đang chuẩn bị đăng nhập Google...'
-                          : 'Đăng nhập với Google'}
+                      {isLoading ? 'Đang chuyển tới Google...' : 'Đăng nhập với Google'}
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isLoading || isEmailBusy}
+                    onClick={() => void handleSignIn(true)}
+                    className="w-full min-h-[36px] px-3 py-1 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors disabled:opacity-50"
+                  >
+                    Dùng trình duyệt trong Zalo/Facebook? Đăng nhập trực tiếp không cần popup
                   </button>
                 </div>
 
